@@ -36,10 +36,12 @@ from ..config import (
     LOGIN_VERIFICATION_TIMEOUT,
 )
 from ..humanize import Humanized, draw
+from ..webpage_interactions.focus import ensure_focus
 from ..webpage_interactions.human_check import find_human_check
 from ..webpage_interactions.simulate_click import simulate_click
 from ..webpage_interactions.simulate_typing import simulate_typing
 from .dom import find_follow_button, find_visible, wait_for
+from .platforms import PLATFORMS
 
 __all__ = ["LOGIN_SPECS", "BadCredentials", "BotBlocked", "HumanCheckCallback", "check_session", "credentials", "login_platforms", "auto_login", "is_logged_in", "dump_page"]
 
@@ -438,6 +440,7 @@ class _LoginRun:
         if step.kind == "submit" and not (step.css or step.labels):
             if self.last_field is None:
                 raise LoginFailed("nothing to submit")
+            ensure_focus(driver)
             self.last_field.send_keys(Keys.ENTER)
             return
 
@@ -601,6 +604,7 @@ def check_session(driver: WebDriver, platform: str) -> Optional[bool]:
     Opens the platform's login page: True if the profile is logged in, False if
     the login form shows, None if the page didn't tell (blocked, slow).
     """
+    PLATFORMS[platform].open_tab(driver)
     driver.get(LOGIN_SPECS[platform].url)
     return _initial_state(driver, platform)
 
@@ -636,6 +640,7 @@ def auto_login(driver: WebDriver, platform: str, on_human_check: Optional[HumanC
     if not all(creds.values()):
         raise ValueError(f"[{platform}] set the login and password in config.CREDENTIALS")
 
+    PLATFORMS[platform].open_tab(driver)
     driver.get(spec.url)
     if _initial_state(driver, platform):
         logger.info("[%s] Already logged in", platform)

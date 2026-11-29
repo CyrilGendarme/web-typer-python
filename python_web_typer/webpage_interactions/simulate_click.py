@@ -7,6 +7,8 @@ from selenium.webdriver.remote.webelement import WebElement
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
+from .focus import ensure_focus
+
 __all__ = ["simulate_click"]
 
 logger = logging.getLogger(__name__)
@@ -40,6 +42,8 @@ def simulate_click(
     wait_time: float = 10,
 ) -> bool:
     """Simulates user interaction by dispatching click-related events."""
+
+    ensure_focus(driver)
 
     # Center the element so sticky headers/footers don't intercept the click
     if shall_scroll:

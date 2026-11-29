@@ -8,6 +8,7 @@ from selenium.webdriver.support.ui import WebDriverWait
 from ..cancellation import cancellable_sleep
 from ..config import SCROLL_PAUSE
 from ..humanize import Number, draw
+from ..webpage_interactions.focus import ensure_focus
 from ..webpage_interactions.pick_webpage_element import (
     ElementSelectorMethod,
     pick_element,
@@ -122,6 +123,7 @@ def drag_and_drop_file(
         return False
 
     # Send file to hidden input
+    ensure_focus(driver)
     file_input.send_keys(file_path)
 
     # The drop zone is optional: only look for it briefly, the upload already happened
@@ -138,6 +140,7 @@ def drag_and_drop_file(
 
     # Attempt a visual drag-and-drop
     try:
+        ensure_focus(driver)
         ActionChains(driver).click_and_hold(file_input).move_to_element(
             drop_zone
         ).release().perform()
@@ -177,6 +180,7 @@ def type_keys(
         return False
 
     try:
+        ensure_focus(driver)
         element.send_keys(key)
         return True
     except WebDriverException as e:
@@ -260,10 +264,12 @@ def scroll_to_bottom(
 # Desktop / UI tasks: imported lazily so the Selenium-only path doesn't
 # need pyautogui, keyboard or PyQt6 (nor a display) to be importable.
 #
-def select_file_through_window(directory_path: str, filename: str) -> None:
+def select_file_through_window(directory_path: str, filename: str) -> bool:
     from ..desktop_windows_interactions.simulate_actions import select_file_window
+    from ..webpage_interactions.pick_webdriver import automation_browser_pids
 
-    select_file_window(directory_path, filename)
+    # Only a selector of the automation browser is typed into, as long as it keeps the focus
+    return select_file_window(directory_path, filename, owner_pids=automation_browser_pids() or None)
 
 
 def wait_for_captcha_task() -> bool:

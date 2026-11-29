@@ -3,7 +3,7 @@ import os
 import subprocess
 import time
 import urllib.request
-from typing import Iterable, Optional
+from typing import Iterable, Optional, Set
 
 import psutil
 from selenium import webdriver
@@ -16,13 +16,16 @@ from selenium.webdriver.firefox.options import Options as FirefoxOptions
 from selenium.webdriver.firefox.service import Service as FirefoxService
 from selenium.webdriver.remote.webdriver import WebDriver
 
-from ..config import BROWSER_PRIORITY, BROWSER_PROFILES_DIR
-from .browsers import Browser, InstalledBrowser, pick_browser
+from ..config import BROWSER_DEBUG_PORT, BROWSER_PRIORITY, BROWSER_PROFILES_DIR, KEEP_BROWSER_OPEN
+from .browsers import Browser, InstalledBrowser, detect_available_browsers, pick_browser
 
 __all__ = [
     "USE_DEFAULT_PROFILE",
     "get_webdriver",
     "get_headless_webdriver",
+    "release_webdriver",
+    "automation_browser_pids",
+    "close_automation_browser",
     "attach_to_open_chrome",
     "launch_chrome_with_debugging",
     "open_profile_browser",
@@ -156,6 +159,9 @@ def _chromium_options(
         "excludeSwitches", ["enable-automation", "enable-logging"]
     )
     options.add_argument("--disable-blink-features=AutomationControlled")
+    # A window covered by the operator's other applications keeps running, undrawn
+    options.add_argument("--disable-backgrounding-occluded-windows")
+    options.add_argument("--disable-features=CalculateNativeWinOcclusion")
 
     for arg in _QUIET_CHROMIUM_ARGS:
         options.add_argument(arg)
@@ -188,6 +194,62 @@ def _firefox_options(
 # ---------------------------
 
 
+def _debug_port_owner(port: int, profile_dir: str) -> Optional[bool]:
+    """
+    Who listens on the local debugging `port`: None nobody, True the automation
+    browser (it runs on the dedicated `profile_dir`), False something else.
+    """
+    try:
+        pid = _find_pid_listening_on(port)
+        if pid is None:
+            return None
+        cmdline = psutil.Process(pid).cmdline()
+    except psutil.Error:
+        return False
+    wanted = os.path.normcase(os.path.normpath(profile_dir))
+    prefix = "--user-data-dir="
+    return any(
+        arg.startswith(prefix) and os.path.normcase(os.path.normpath(arg[len(prefix):].strip('"'))) == wanted
+        for arg in cmdline
+    )
+
+
+def _attach(installed: InstalledBrowser, port: int) -> WebDriver:
+    """A WebDriver on the automation browser already running on the debugging `port`."""
+    if installed.browser is Browser.EDGE:
+        options = EdgeOptions()
+        options.debugger_address = f"127.0.0.1:{port}"
+        return webdriver.Edge(options=options)
+    options = ChromeOptions()
+    options.debugger_address = f"127.0.0.1:{port}"
+    return webdriver.Chrome(options=options)
+
+
+def _persistent_driver(installed: InstalledBrowser, profile_dir: str, port: int) -> Optional[WebDriver]:
+    """
+    The automation browser left open by a previous run, attached again; started
+    (so that it outlives this run and can be attached again) if none is running.
+    None if the port is taken by another program.
+    """
+    owner = _debug_port_owner(port, profile_dir)
+    if owner is False:
+        logger.warning("Debug port %d is used by another program (config.BROWSER_DEBUG_PORT): browser not kept open", port)
+        return None
+
+    if owner:
+        logger.info("Re-using the automation browser left open (profile %s)", profile_dir)
+        driver = _attach(installed, port)
+    else:
+        _check_profile_free(profile_dir)
+        os.makedirs(profile_dir, exist_ok=True)
+        options = _chromium_options(installed, False, profile_dir)
+        options.add_experimental_option("detach", True)  # survives the driver ending
+        options.add_argument(f"--remote-debugging-port={port}")
+        driver = webdriver.Edge(options=options) if installed.browser is Browser.EDGE else webdriver.Chrome(options=options)
+    driver._pwt_keeps_browser = True
+    return driver
+
+
 def get_webdriver(
     browser: Optional[Browser] = None,
     headless: bool = False,
@@ -197,6 +259,10 @@ def get_webdriver(
     """
     Starts a WebDriver on the first installed browser in `priority` order
     (config.BROWSER_PRIORITY), without automation banner and pop-ups.
+
+    With the dedicated profile on a Chromium-family browser, the browser is meant
+    to stay open between runs (config.KEEP_BROWSER_OPEN): an open one is attached
+    again instead of starting another. End the run with `release_webdriver`.
 
     Args:
         browser: Force a specific browser instead of auto-detection.
@@ -215,6 +281,17 @@ def get_webdriver(
         raise RuntimeError("No supported browser installed (chromium, firefox, chrome, edge)")
 
     profile_dir = _profile_dir(installed, user_data_dir)
+    if (
+        KEEP_BROWSER_OPEN
+        and not headless
+        and user_data_dir == USE_DEFAULT_PROFILE
+        and installed.browser.is_chromium_based
+        and not installed.is_snap
+    ):
+        driver = _persistent_driver(installed, profile_dir, BROWSER_DEBUG_PORT)
+        if driver is not None:
+            return driver
+
     if profile_dir:
         _check_profile_free(profile_dir)
         os.makedirs(profile_dir, exist_ok=True)
@@ -234,6 +311,65 @@ def get_webdriver(
         options=options,
         service=ChromeService(executable_path=driver_path) if driver_path else None,
     )
+
+
+def automation_browser_pids() -> Set[int]:
+    """
+    Process ids of the automation browser kept open (the browser and its helper
+    processes, file dialogs included). Empty if there is none: the windows of
+    other applications are never the automation's.
+    """
+    installed = next(iter(detect_available_browsers()), None)
+    if installed is None or not installed.browser.is_chromium_based:
+        return set()
+    try:
+        if _debug_port_owner(BROWSER_DEBUG_PORT, _profile_dir(installed, USE_DEFAULT_PROFILE)) is not True:
+            return set()
+        main = psutil.Process(_find_pid_listening_on(BROWSER_DEBUG_PORT))
+        return {main.pid, *(child.pid for child in main.children(recursive=True))}
+    except (psutil.Error, TypeError):
+        return set()
+
+
+def release_webdriver(driver: WebDriver) -> None:
+    """
+    Ends a run: the automation browser started by `get_webdriver` is left open
+    (only the driver stops), any other one is closed.
+    """
+    try:
+        if getattr(driver, "_pwt_keeps_browser", False):
+            driver.service.stop()
+        else:
+            driver.quit()
+    except WebDriverException:
+        pass  # window already closed
+
+
+def close_automation_browser(installed: InstalledBrowser, profile_dir: str, timeout: float = 10) -> bool:
+    """
+    Closes the automation browser left open by a previous run (needed before a plain
+    window can use its profile). Only the browser serving the debugging port on the
+    dedicated `profile_dir` is touched. True if one was closed.
+    """
+    port = BROWSER_DEBUG_PORT
+    if _debug_port_owner(port, profile_dir) is not True:
+        return False
+    logger.info("Closing the automation browser left open: its profile is needed")
+    try:
+        driver = _attach(installed, port)
+        driver.execute_cdp_cmd("Browser.close", {})  # asks it to quit properly, tabs and session saved
+        driver.service.stop()
+    except WebDriverException as e:
+        logger.debug("Browser.close failed: %s", str(e).splitlines()[0])
+    deadline = time.monotonic() + timeout
+    while _debug_port_owner(port, profile_dir) is not None:
+        if time.monotonic() >= deadline:
+            pid = _find_pid_listening_on(port)
+            if pid is not None:
+                psutil.Process(pid).kill()
+            break
+        time.sleep(0.3)
+    return True
 
 
 def get_headless_webdriver() -> WebDriver:
@@ -343,6 +479,8 @@ def open_profile_browser(
         raise RuntimeError("No supported browser installed (chromium, firefox, chrome, edge)")
 
     profile_dir = _profile_dir(installed, USE_DEFAULT_PROFILE)
+    if installed.browser.is_chromium_based:
+        close_automation_browser(installed, profile_dir)  # a run left it open: a profile has one browser
     _check_profile_free(profile_dir)
     os.makedirs(profile_dir, exist_ok=True)
     if installed.browser is Browser.FIREFOX:

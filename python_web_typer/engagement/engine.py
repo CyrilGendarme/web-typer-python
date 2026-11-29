@@ -22,6 +22,7 @@ from ..config import (
 from ..humanize import draw, upper_bound
 from ..task_engine_extension.tasks import scroll_to_bottom
 from ..webpage_interactions.simulate_click import simulate_click
+from ..webpage_interactions.tabs import open_site_tab
 from .counts import find_follower_count
 from .dom import (
     collect_profile_links,
@@ -98,6 +99,13 @@ class PlatformSpec:
     chat: Optional[ChatSpec] = None
     # Where your own posts are and how to comment them (own_posts.OwnPostsSpec)
     own_posts: Optional[OwnPostsSpec] = None
+
+    def open_tab(self, driver: WebDriver) -> None:
+        """
+        Switches to this platform's tab in the automation browser: the one already
+        open on the site (refreshed the first time of a run), else a new one.
+        """
+        open_site_tab(driver, self.name, self.profile_url.format(id=""))
 
     def account_id(self, url: str) -> Optional[str]:
         match = re.match(self.profile_url_re, url, re.IGNORECASE)

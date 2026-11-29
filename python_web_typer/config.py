@@ -26,6 +26,11 @@ DEFAULT_ELEMENT_WAIT_TIME = 10
 CAPTCHA_SPECIFIC_CLASSES = ["g-recaptcha", "h-captcha", "cf-turnstile"]
 CAPTCHA_SPECIFIC_IDS = ["captcha-form", "recaptcha", "challenge-form"]
 
+# Click a simple "I'm not a robot" checkbox before leaving the CAPTCHA to the operator,
+# then wait this many seconds for it to pass
+CAPTCHA_AUTO_CLICK = True
+CAPTCHA_AUTO_CLICK_WAIT = Humanized(5.0, 8.0, min=3.0)
+
 # Seconds a CAPTCHA / verification may hold an action before it is abandoned (the
 # next platform runs). Also ends automatic checks that never let the browser through.
 HUMAN_CHECK_HOLD_TIMEOUT = 300
@@ -44,6 +49,12 @@ BROWSER_PRIORITY = ("chromium", "firefox", "chrome", "edge")
 BROWSER_PROFILES_DIR = os.path.join(
     os.path.expanduser("~"), ".python_web_typer", "profiles"
 )
+
+# The automation browser (dedicated profile, Chromium family) stays open when a run
+# ends: the next run finds it again through this local debugging port and re-uses its
+# tabs. Only that browser is ever touched, never your everyday one.
+KEEP_BROWSER_OPEN = True
+BROWSER_DEBUG_PORT = 9333
 
 # Your own account per platform: "@name", "name" or profile URL. Used to find your
 # following list (unfollow), your live chat (chat) and your posts (own-posts).

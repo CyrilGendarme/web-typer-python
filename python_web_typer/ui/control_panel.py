@@ -4,7 +4,8 @@ log area for everything the actions report.
 
 Settings edits apply immediately (also to a running action) and are written to
 config.USER_SETTINGS_PATH with "Save settings", where the CLI picks them up too.
-One action runs at a time, in its own browser, on a worker thread.
+One action runs at a time, on a worker thread, in the automation browser: it
+stays open afterwards, each platform in its own tab.
 """
 
 import html
@@ -74,9 +75,18 @@ from ..engagement import (
 from ..humanize import Humanized
 from ..user_settings import save_user_settings
 from ..webpage_interactions.consent import start_consent_refuser
-from ..webpage_interactions.human_check import find_human_check, present_human_check
+from ..webpage_interactions.human_check import (
+    find_human_check,
+    present_human_check,
+    try_solve_human_check,
+)
 from ..webpage_interactions.mutation_observer import start_dom_observer_thread
-from ..webpage_interactions.pick_webdriver import get_webdriver, open_profile_browser, wait_profile_free
+from ..webpage_interactions.pick_webdriver import (
+    get_webdriver,
+    open_profile_browser,
+    release_webdriver,
+    wait_profile_free,
+)
 
 __all__ = ["ControlPanel", "run_gui"]
 
@@ -208,7 +218,7 @@ OWN_POSTS_FIELDS = (
 
 
 # ---------------------------
-# Worker: one action, in its own browser
+# Worker: one action, in the automation browser
 # ---------------------------
 
 
@@ -227,7 +237,7 @@ def _report_session(platform: str) -> str:
     try:
         state = check_session(driver, platform)
     finally:
-        driver.quit()
+        release_webdriver(driver)
     (logger.info if state else logger.warning)("[%s] %s", platform, _SESSION_STATES[state])
     return _SESSION_STATES[state]
 
@@ -257,6 +267,9 @@ class ActionWorker(QThread):
     def _on_human_check(self, description: str) -> None:
         hold_actions(description)
         if self._driver is not None:
+            if try_solve_human_check(self._driver):
+                release_actions()
+                return
             present_human_check(self._driver)
         self.captcha.emit(f"{self.title}: {description}")
 
@@ -306,10 +319,7 @@ class ActionWorker(QThread):
             stop_observer.set()
             release_actions()
             if driver is not None:
-                try:
-                    driver.quit()
-                except Exception:
-                    pass
+                release_webdriver(driver)
 
 
 # ---------------------------
@@ -545,7 +555,7 @@ class ControlPanel(QMainWindow):
     # ----- actions -----
 
     def _start(self, title: str, action: Callable, automated: bool = True) -> None:
-        """Runs `action(driver)` in its own browser; closing that browser window ends it."""
+        """Runs `action(driver)` in the automation browser (left open afterwards); closing its window ends it."""
         if self._worker is not None:
             return
         self._worker = ActionWorker(title, action, automated)
@@ -564,6 +574,7 @@ class ControlPanel(QMainWindow):
 
         def action(driver):
             if not all(credentials(spec.name).values()):
+                spec.open_tab(driver)
                 driver.get(spec.login_url)
             else:
                 try:
@@ -578,7 +589,7 @@ class ControlPanel(QMainWindow):
                     self.bot_blocked.emit([(e.platform, e.message)])
                     return "blocked by bot protection, use \"Log in by hand\""
             # Blocked or refused automatic login: the page is left as is, to be finished by hand
-            logger.info("Log in to %s in the browser, then press Stop to close it", spec.name)
+            logger.info("Log in to %s in the browser, then press Stop (the browser stays open)", spec.name)
             cancellable_sleep(24 * 3600)
 
         self._start(f"Log in to {spec.name}", action)

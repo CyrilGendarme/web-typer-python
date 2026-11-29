@@ -4,7 +4,7 @@ from selenium.webdriver.remote.webelement import WebElement
 from ..cancellation import cancellable_sleep
 from ..config import TYPING_DELAY
 from ..humanize import Number, draw
-
+from .focus import ensure_focus
 __all__ = ["simulate_typing"]
 
 _DISPATCH_KEY_EVENTS_JS = """
@@ -45,12 +45,14 @@ def simulate_typing(
         can break on a programmatic clear and are emptied by the page after sending anyway.
     """
 
+    ensure_focus(driver)
     if clear_first:
         element.clear()
 
     for char in value:
         # Mimic natural typing speed
         cancellable_sleep(draw(delay))
+        ensure_focus(driver)  # the operator may have moved on during the pause
         element.send_keys(char)
 
         if javascript_key_events_to_be_mimiced:

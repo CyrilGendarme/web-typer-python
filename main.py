@@ -18,6 +18,12 @@ Usage:
     python main.py demo                    Google search demo
 
     --dry-run: goes through the pages and finds the buttons, clicks / types / records nothing
+
+The automation browser (its own profile, apart from your everyday browser) stays open
+when a command ends: each website has its own tab, found again and refreshed by the
+next run (config.KEEP_BROWSER_OPEN, config.BROWSER_DEBUG_PORT). Before each action the
+tab it works in is put back in front if you selected another one meanwhile; the file
+selector of an upload is only typed into while it keeps the focus.
 """
 
 import argparse
@@ -71,6 +77,7 @@ from python_web_typer.webpage_interactions.consent import start_consent_refuser
 from python_web_typer.webpage_interactions.human_check import (
     find_human_check,
     present_human_check,
+    try_solve_human_check,
 )
 from python_web_typer.webpage_interactions.mutation_observer import (
     start_dom_observer_thread,
@@ -78,8 +85,10 @@ from python_web_typer.webpage_interactions.mutation_observer import (
 from python_web_typer.webpage_interactions.pick_webdriver import (
     get_webdriver,
     open_profile_browser,
+    release_webdriver,
     wait_profile_free,
 )
+from python_web_typer.webpage_interactions.tabs import open_site_tab
 
 from submodules.python_task_queue_scheduler.task_queue.tasks_queue import TasksQueue
 
@@ -124,11 +133,12 @@ def browser_session():
         )
     finally:
         stop_observer.set()
-        driver.quit()
+        release_webdriver(driver)
 
 
 def run_demo() -> None:
     with browser_session() as (driver, tasks_queue):
+        open_site_tab(driver, "demo", DEMO_WEBSITE)
         driver.get(DEMO_WEBSITE)
         tasks_queue.add_task(WebpageInteraction.CLICK_COOKIE_BTN, driver)
         tasks_queue.add_task(
@@ -216,6 +226,9 @@ def wait_for_enter(driver, prompt: str) -> bool:
 def _hold_for_human_check(driver, description: str) -> None:
     """Observer: a CAPTCHA / verification showed. The action waits at its next step until solved."""
     hold_actions(description)
+    if try_solve_human_check(driver):
+        release_actions()
+        return
     present_human_check(driver)
     print(f"\a\n>>> {description}: solve it in the browser, the action goes on afterwards.")
 
@@ -241,6 +254,7 @@ def run_login(platforms) -> None:
         )
         for platform in platforms:
             if not all(credentials(platform).values()):
+                PLATFORMS[platform].open_tab(driver)
                 driver.get(PLATFORMS[platform].login_url)
             else:
                 try:
@@ -255,10 +269,7 @@ def run_login(platforms) -> None:
                 raise Cancelled()
     finally:
         stop_observer.set()
-        try:
-            driver.quit()
-        except WebDriverException:
-            pass  # already closed
+        release_webdriver(driver)
 
 
 def run_login_by_hand(platforms) -> None:
@@ -278,7 +289,7 @@ def run_login_by_hand(platforms) -> None:
             state = check_session(driver, platform)
             print(f"{platform:<12} " + {True: "logged in", False: "NOT logged in", None: "couldn't tell"}[state])
     finally:
-        driver.quit()
+        release_webdriver(driver)
 
 
 def show_stats() -> None:
@@ -403,7 +414,7 @@ if __name__ == "__main__":
     # single connection, an extra one is opened and dropped. Harmless.
     logging.getLogger("urllib3.connectionpool").setLevel(logging.ERROR)
 
-    # Killed (kill, systemd, timeout): stop cleanly so the browser gets closed too
+    # Killed (kill, systemd, timeout): stop cleanly (the automation browser stays open)
     signal.signal(signal.SIGTERM, lambda *_: request_cancel())
     try:
         main(parse_args())

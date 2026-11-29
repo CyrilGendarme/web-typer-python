@@ -116,6 +116,7 @@ def auto_follow(
             return 0
 
         logger.info("[%s] %sFollowing up to %d accounts", platform, _dry(dry_run), quota)
+        spec.open_tab(driver)
         session = FollowSession(driver, _for_run(store, dry_run), spec, quota, dry_run=dry_run)
         (run_listing if spec.listing_pages else run_search)(session, settings)
         logger.info("[%s] Done: %d followed", platform, session.count)
@@ -194,6 +195,7 @@ def auto_unfollow(
             quota,
             len(keep),
         )
+        spec.open_tab(driver)
         session = UnfollowSession(driver, _for_run(store, dry_run), spec, quota, dry_run=dry_run)
         run_unfollow(session, settings, keep)
         logger.info("[%s] Done: %d unfollowed", platform, session.count)
@@ -239,6 +241,7 @@ def auto_like(
             return 0
 
         logger.info("[%s] %sLiking up to %d posts", platform, _dry(dry_run), quota)
+        spec.open_tab(driver)
         session = LikeSession(driver, _for_run(store, dry_run), spec, quota, dry_run=dry_run)
         run_like(session, settings)
         logger.info("[%s] Done: %d liked", platform, session.count)
@@ -324,6 +327,7 @@ def auto_own_posts(
     try:
         quota = draw(settings["max_posts"])
         logger.info("[%s] %sUpdating up to %d of your posts (%s)", platform, _dry(dry_run), quota, me)
+        spec.open_tab(driver)
         session = OwnPostsSession(driver, _for_run(store, dry_run), spec, quota, dry_run=dry_run)
         run_own_posts(session, settings, me)
         logger.info("[%s] Done: %d posts updated", platform, session.count)

@@ -17,6 +17,7 @@ from selenium.webdriver.remote.webdriver import WebDriver
 
 from ..cancellation import cancellable_sleep
 from ..humanize import draw
+from ..webpage_interactions.focus import ensure_focus
 from ..webpage_interactions.simulate_click import simulate_click
 from ..webpage_interactions.simulate_typing import simulate_typing
 from .dom import find_editable, find_follow_button, wait_for, wait_until_emptied
@@ -95,6 +96,7 @@ def type_and_submit(
         driver, field, message, shall_focus_out_after_typing=False, clear_first=False
     )
     if not submit_labels:
+        ensure_focus(driver)
         field.send_keys(Keys.ENTER)
     else:
         submit = wait_for(driver, lambda d: find_follow_button(d, submit_labels), timeout=5)
@@ -114,10 +116,9 @@ def _send(driver: WebDriver, spec, message: str, dry_run: bool = False) -> Optio
     return True if dry_run else type_and_submit(driver, field, message)
 
 
-def _open_chat(driver: WebDriver, spec, url: str, new_tab: bool) -> Optional[str]:
-    """Opens the chat page, returns its window handle (None if not live)."""
-    if new_tab:
-        driver.switch_to.new_window("tab")
+def _open_chat(driver: WebDriver, spec, url: str) -> Optional[str]:
+    """Opens the chat page in the platform's tab, returns its window handle (None if not live)."""
+    spec.open_tab(driver)
     driver.get(url)
     if spec.chat.resolve_url:
         resolved = spec.chat.resolve_url(driver)
@@ -146,7 +147,7 @@ def run_chat(
         if not url:
             logger.warning("[%s] No channel / chat_url configured, skipping", spec.name)
             continue
-        window = _open_chat(driver, spec, url, new_tab=bool(windows))
+        window = _open_chat(driver, spec, url)
         if window is None:
             continue
         windows[spec.name] = window
