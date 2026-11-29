@@ -12,6 +12,7 @@ goes on with its next step once released.
 import logging
 import threading
 import time
+from typing import Optional
 
 __all__ = [
     "Cancelled",
@@ -30,6 +31,8 @@ logger = logging.getLogger(__name__)
 _cancel = threading.Event()
 _released = threading.Event()
 _released.set()
+# Set when what holds the actions can't be solved by anyone: they stop at once
+_unsolvable: Optional[str] = None
 # Reminder in the logs while an action stays held
 _HOLD_REMINDER_EVERY = 60
 
@@ -46,8 +49,8 @@ class Cancelled(BaseException):
 class HoldTimeout(Exception):
     """
     A CAPTCHA / verification wasn't solved within config.HUMAN_CHECK_HOLD_TIMEOUT
-    (or is an automatic check that never lets the browser through). Ends the
-    current action; the next one (other platform) runs.
+    (or is an automatic check that never lets the browser through, or a block
+    nobody can solve). Ends the current action; the next one (other platform) runs.
     """
 
 
@@ -56,7 +59,9 @@ def request_cancel() -> None:
 
 
 def reset_cancel() -> None:
+    global _unsolvable
     _cancel.clear()
+    _unsolvable = None
     _released.set()
 
 
@@ -64,16 +69,28 @@ def is_cancel_requested() -> bool:
     return _cancel.is_set()
 
 
-def hold_actions(reason: str) -> None:
-    """Running actions stop at their next pause until `release_actions()`."""
+def hold_actions(reason: str, unsolvable: bool = False) -> None:
+    """
+    Running actions stop at their next pause until `release_actions()`. If what holds
+    them is `unsolvable` (the browser itself is blocked), they end with HoldTimeout
+    right away instead of waiting for the operator.
+    """
+    global _unsolvable
     if _released.is_set():
-        logger.warning("Holding: %s. Solve it in the browser, the action goes on afterwards", reason)
+        if unsolvable:
+            logger.error("Blocked: %s. Nothing to solve in the browser, the action is abandoned", reason)
+        else:
+            logger.warning("Holding: %s. Solve it in the browser, the action goes on afterwards", reason)
+    if unsolvable:
+        _unsolvable = reason
     _released.clear()
 
 
 def release_actions() -> None:
+    global _unsolvable
     if not _released.is_set():
         logger.info("Released, resuming")
+    _unsolvable = None
     _released.set()
 
 
@@ -83,9 +100,11 @@ def wait_if_held() -> float:
 
     Raises:
         Cancelled: stop requested meanwhile.
-        HoldTimeout: still held after config.HUMAN_CHECK_HOLD_TIMEOUT. The hold is
-            released, so the next action isn't caught by the same check.
+        HoldTimeout: still held after config.HUMAN_CHECK_HOLD_TIMEOUT, or held by
+            something unsolvable. The hold is released, so the next action isn't
+            caught by the same check.
     """
+    global _unsolvable
     if _released.is_set():
         return 0.0
     from .config import HUMAN_CHECK_HOLD_TIMEOUT  # config is heavier, only needed here
@@ -95,6 +114,10 @@ def wait_if_held() -> float:
     while not _released.wait(0.5):
         if _cancel.is_set():
             raise Cancelled()
+        if _unsolvable is not None:
+            reason, _unsolvable = _unsolvable, None
+            _released.set()
+            raise HoldTimeout(f"blocked, nothing to solve: {reason}")
         now = time.monotonic()
         if now - start >= HUMAN_CHECK_HOLD_TIMEOUT:
             _released.set()

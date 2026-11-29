@@ -336,6 +336,9 @@ def release_webdriver(driver: WebDriver) -> None:
     Ends a run: the automation browser started by `get_webdriver` is left open
     (only the driver stops), any other one is closed.
     """
+    from .human_check import close_helper  # imported here: human_check imports the config too
+
+    close_helper(driver)
     try:
         if getattr(driver, "_pwt_keeps_browser", False):
             driver.service.stop()

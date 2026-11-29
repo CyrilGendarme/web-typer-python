@@ -37,7 +37,7 @@ from ..config import (
 )
 from ..humanize import Humanized, draw
 from ..webpage_interactions.focus import ensure_focus
-from ..webpage_interactions.human_check import find_human_check
+from ..webpage_interactions.human_check import checks_solved, find_human_check
 from ..webpage_interactions.simulate_click import simulate_click
 from ..webpage_interactions.simulate_typing import simulate_typing
 from .dom import find_follow_button, find_visible, wait_for
@@ -49,6 +49,9 @@ logger = logging.getLogger(__name__)
 
 # Pause between two steps (reading the page, moving to the next field)
 _STEP_PAUSE = Humanized(1.2, 2.5, min=0.5)
+# Seconds a site gets to go on by itself once its check was passed, before the credentials
+# are submitted again
+_RESUBMIT_AFTER_CHECK = 15
 
 # (platform, description) called when a CAPTCHA / verification waits for the operator
 HumanCheckCallback = Callable[[str, str], None]
@@ -180,6 +183,9 @@ LOGIN_SPECS: Dict[str, LoginSpec] = {
         url="https://www.instagram.com/accounts/login/",
         steps=(
             dismiss(None, *_REFUSE_OPTIONAL_COOKIES),
+            # A profile remembered by the browser gets a "Continue as <name>" chooser first
+            maybe_click(None, "utiliser un autre profil", "use another profile", "gebruik een ander profiel",
+                        "anderes profil verwenden", timeout=5),
             fill("login", 'input[name="email"], input[name="username"]'),
             fill("password", 'input[name="pass"], input[name="password"]'),
             submit(),
@@ -327,6 +333,8 @@ class _LoginRun:
         self.frame_css: Optional[str] = None
         self.last_field: Optional[WebElement] = None
         self._alerted: Optional[str] = None
+        self.checks_passed = 0
+        self.solved_at_start = checks_solved()
 
     # ----- iframe -----
 
@@ -385,6 +393,7 @@ class _LoginRun:
             self._reenter_frame()
             if not self.human_check():
                 logger.info("[%s] Check passed, resuming", self.platform)
+                self.checks_passed += 1
                 return True
         raise LoginFailed(f"{found}: not solved within {LOGIN_HUMAN_CHECK_TIMEOUT}s")
 
@@ -571,13 +580,15 @@ def is_logged_in(driver: WebDriver, platform: str) -> Optional[bool]:
     return None if spec.session_cookie else True
 
 
-def _wait_session(run: "_LoginRun", timeout: float) -> bool:
+def _wait_session(run: "_LoginRun", timeout: float, after_check: Optional[float] = None) -> bool:
     """
     Waits for a logged-in sign, confirmed a moment later (pages flicker while
-    redirecting). Time spent on a CAPTCHA / verification doesn't count.
+    redirecting). Time spent on a CAPTCHA / verification doesn't count. With
+    `after_check`, a passed check restarts the wait with that many seconds only.
     """
     driver, platform = run.driver, run.platform
     deadline = time.monotonic() + timeout
+    seen = checks_solved()
     while time.monotonic() < deadline:
         _check_page(driver, platform)
         if is_logged_in(driver, platform):
@@ -586,8 +597,11 @@ def _wait_session(run: "_LoginRun", timeout: float) -> bool:
                 return True
         paused = run.pause_for_human_check()
         driver.switch_to.default_content()  # the check may have left us in the login iframe
+        if checks_solved() != seen:  # cleared by the automatic attempt, maybe before we saw it
+            seen = checks_solved()
+            paused = True
         if paused:
-            deadline = time.monotonic() + timeout
+            deadline = time.monotonic() + (after_check or timeout)
         cancellable_sleep(1)
     return False
 
@@ -647,6 +661,34 @@ def auto_login(driver: WebDriver, platform: str, on_human_check: Optional[HumanC
         return True
 
     run = _LoginRun(driver, platform, creds, on_human_check)
+    if not _submit_credentials(run, spec):
+        return False
+
+    logger.info("[%s] Credentials submitted, waiting for the session", platform)
+    if _wait_session(run, LOGIN_VERIFICATION_TIMEOUT, after_check=_RESUBMIT_AFTER_CHECK):
+        logger.info("[%s] Logged in", platform)
+        return True
+    if run.checks_passed or checks_solved() != run.solved_at_start:
+        # Some sites (Instagram) drop the submit once their check is passed and show the form again
+        logger.info("[%s] Check passed but no session: submitting the credentials again", platform)
+        if not _submit_credentials(run, spec):
+            return False
+        if _wait_session(run, LOGIN_VERIFICATION_TIMEOUT):
+            logger.info("[%s] Logged in", platform)
+            return True
+    prefix = dump_page(driver, platform, "no session after submitting")
+    logger.error(
+        "[%s] Not logged in after submitting (page saved to %s.*). If the form is still there "
+        "with no error, the site may silently refuse automated browsers: use \"Log in by hand\"",
+        platform,
+        prefix,
+    )
+    return False
+
+
+def _submit_credentials(run: "_LoginRun", spec: LoginSpec) -> bool:
+    """Runs the login steps. False (page dumped) if one of them is blocked."""
+    driver, platform = run.driver, run.platform
     try:
         for step in spec.steps:
             cancellable_sleep(draw(_STEP_PAUSE))
@@ -668,16 +710,4 @@ def auto_login(driver: WebDriver, platform: str, on_human_check: Optional[HumanC
         return False
     finally:
         driver.switch_to.default_content()
-
-    logger.info("[%s] Credentials submitted, waiting for the session", platform)
-    if _wait_session(run, LOGIN_VERIFICATION_TIMEOUT):
-        logger.info("[%s] Logged in", platform)
-        return True
-    prefix = dump_page(driver, platform, "no session after submitting")
-    logger.error(
-        "[%s] Not logged in after submitting (page saved to %s.*). If the form is still there "
-        "with no error, the site may silently refuse automated browsers: use \"Log in by hand\"",
-        platform,
-        prefix,
-    )
-    return False
+    return True

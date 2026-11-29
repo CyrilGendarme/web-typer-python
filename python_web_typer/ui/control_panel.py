@@ -77,6 +77,7 @@ from ..user_settings import save_user_settings
 from ..webpage_interactions.consent import start_consent_refuser
 from ..webpage_interactions.human_check import (
     find_human_check,
+    is_bot_block,
     present_human_check,
     try_solve_human_check,
 )
@@ -253,7 +254,9 @@ def _browser_alive(driver) -> bool:
 
 
 class ActionWorker(QThread):
-    captcha = pyqtSignal(str)
+    captcha = pyqtSignal(str)  # a check the automatic attempt couldn't clear: needs the operator
+    captcha_cleared = pyqtSignal()
+    blocked = pyqtSignal(str, str)  # (title, description): the site refuses the browser, nothing to solve
 
     def __init__(self, title: str, action: Callable, automated: bool = True):
         """`action(driver)`; with `automated=False`, `action(None)`: it opens its own window."""
@@ -265,13 +268,21 @@ class ActionWorker(QThread):
         self._driver = None  # for the observer callbacks
 
     def _on_human_check(self, description: str) -> None:
+        if is_bot_block(description):
+            hold_actions(description, unsolvable=True)  # the action ends at its next step
+            self.blocked.emit(self.title, description)
+            return
         hold_actions(description)
         if self._driver is not None:
-            if try_solve_human_check(self._driver):
+            if try_solve_human_check(self._driver, description):
                 release_actions()
                 return
             present_human_check(self._driver)
         self.captcha.emit(f"{self.title}: {description}")
+
+    def _on_human_check_cleared(self) -> None:
+        release_actions()
+        self.captcha_cleared.emit()
 
     def _on_browser_gone(self) -> None:
         """The user closed the browser window: end the action at once, cleanly."""
@@ -295,7 +306,7 @@ class ActionWorker(QThread):
                 stop_event=stop_observer,
                 detector=find_human_check,
                 on_detected=self._on_human_check,
-                on_cleared=release_actions,
+                on_cleared=self._on_human_check_cleared,
                 on_browser_gone=self._on_browser_gone,
             )
             result = self._action(driver)
@@ -340,6 +351,7 @@ class ControlPanel(QMainWindow):
         self.setWindowTitle("Social Media Clicker")
         self.resize(1000, 850)
         self._worker: Optional[ActionWorker] = None
+        self._captcha_box: Optional[QMessageBox] = None
         self._action_buttons: List[QPushButton] = []
         self._dirty = False
 
@@ -560,6 +572,8 @@ class ControlPanel(QMainWindow):
             return
         self._worker = ActionWorker(title, action, automated)
         self._worker.captcha.connect(self._on_captcha)
+        self._worker.captcha_cleared.connect(self._close_captcha_box)
+        self._worker.blocked.connect(lambda title, what: self._on_bot_blocked([(title, what)]))
         self._worker.finished.connect(self._on_finished)
         self._set_running(True, title)
         self._worker.start()
@@ -690,6 +704,7 @@ class ControlPanel(QMainWindow):
     def _on_finished(self) -> None:
         self._worker = None
         self._set_running(False)
+        self._close_captcha_box()
 
     def _on_credentials_refused(self, refused: list) -> None:
         lines = "\n\n".join(f"{platform.capitalize()}: \"{message}\"" for platform, message in refused)
@@ -718,15 +733,25 @@ class ControlPanel(QMainWindow):
         box.show()
 
     def _on_captcha(self, what: str) -> None:
+        """Only reached once the automatic attempt (click on "I'm not a robot") couldn't clear it."""
+        self._close_captcha_box()
         QApplication.alert(self)  # flashes the taskbar entry
         box = QMessageBox(
             QMessageBox.Icon.Warning,
             "Action needed in the browser",
-            f"{what}.\n\nThe action is paused: solve it in the browser window, it goes on by itself afterwards.",
+            f"{what}.\n\nIt couldn't be solved automatically. The action is paused: solve it in the "
+            "browser window, it goes on by itself afterwards (and this message closes).",
             parent=self,
         )
         box.setModal(False)
         box.show()
+        self._captcha_box = box
+
+    def _close_captcha_box(self) -> None:
+        """Solved (or the action ended): the request for help is no longer true."""
+        if self._captcha_box is not None:
+            self._captcha_box.close()
+            self._captcha_box = None
 
     def _set_running(self, running: bool, title: str = "") -> None:
         for button in self._action_buttons:

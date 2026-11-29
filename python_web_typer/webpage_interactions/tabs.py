@@ -65,7 +65,7 @@ def open_site_tab(driver: WebDriver, key: str, site_url: str) -> None:
             continue
         if domain and _domain(current) == domain:
             claims[key] = handle
-            logger.info("[%s] Tab found again (%s), refreshing it", key, current)
+            logger.info("[%s] Tab found again (%s), refreshing it", key, domain)
             try:
                 driver.refresh()
             except WebDriverException as e:

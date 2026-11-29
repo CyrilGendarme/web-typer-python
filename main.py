@@ -76,6 +76,7 @@ from python_web_typer.task_engine_extension.runner import run_all_tasks
 from python_web_typer.webpage_interactions.consent import start_consent_refuser
 from python_web_typer.webpage_interactions.human_check import (
     find_human_check,
+    is_bot_block,
     present_human_check,
     try_solve_human_check,
 )
@@ -225,8 +226,13 @@ def wait_for_enter(driver, prompt: str) -> bool:
 
 def _hold_for_human_check(driver, description: str) -> None:
     """Observer: a CAPTCHA / verification showed. The action waits at its next step until solved."""
+    if is_bot_block(description):
+        hold_actions(description, unsolvable=True)  # the action ends at its next step
+        print(f"\n!!! {description}: the site refuses the automated browser, nothing to solve. "
+              "Log in by hand (python main.py login --by-hand <platform>).")
+        return
     hold_actions(description)
-    if try_solve_human_check(driver):
+    if try_solve_human_check(driver, description):
         release_actions()
         return
     present_human_check(driver)

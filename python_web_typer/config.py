@@ -30,6 +30,12 @@ CAPTCHA_SPECIFIC_IDS = ["captcha-form", "recaptcha", "challenge-form"]
 # then wait this many seconds for it to pass
 CAPTCHA_AUTO_CLICK = True
 CAPTCHA_AUTO_CLICK_WAIT = Humanized(5.0, 8.0, min=3.0)
+# Seconds the checkbox gets to show up (the verification page is detected before its
+# widget is drawn); the operator is only asked for help once this ran out
+CAPTCHA_AUTO_CLICK_LOOKUP = 10
+# One line per CAPTCHA / verification met (site, kind, what the automatic attempt did):
+# shows which kinds still need the operator, to improve the handling site by site
+CAPTCHA_LOG_PATH = os.path.join(os.path.expanduser("~"), ".python_web_typer", "captcha_log.jsonl")
 
 # Seconds a CAPTCHA / verification may hold an action before it is abandoned (the
 # next platform runs). Also ends automatic checks that never let the browser through.
