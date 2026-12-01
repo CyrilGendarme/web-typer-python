@@ -22,6 +22,7 @@ __all__ = [
     "find_editable",
     "find_follow_button",
     "find_like_button",
+    "open_list_dialog",
     "find_visible",
     "has_follow_label",
     "wait_until_liked",
@@ -238,6 +239,34 @@ def wait_until_liked(
             return True
         cancellable_sleep(0.3)
     return False
+
+
+# Visible link whose text matches a regex ("12 following", "1 234 followers")
+_FIND_LINK_BY_TEXT_JS = r"""
+const re = new RegExp(arguments[0], 'i');
+for (const el of document.querySelectorAll('a, [role="link"]')) {
+    const text = (el.innerText || '').replace(/\s+/g, ' ').trim();
+    if (el.offsetParent && re.test(text)) return el;
+}
+return null;
+"""
+
+
+def open_list_dialog(driver: WebDriver, dialog_css: str, link_re: str) -> bool:
+    """
+    Makes sure the account list shows in its dialog: loaded directly, Instagram's
+    /followers/ and /following/ URLs show the profile only, the list opens from
+    the link whose text matches `link_re`. True once the dialog shows.
+    """
+    from ..webpage_interactions.simulate_click import simulate_click
+
+    if wait_for(driver, lambda d: find_visible(d, dialog_css), timeout=4):
+        return True
+    link = wait_for(driver, lambda d: d.execute_script(_FIND_LINK_BY_TEXT_JS, link_re), timeout=8)
+    if link is None:
+        return False
+    simulate_click(driver, link, wait_time=5)
+    return bool(wait_for(driver, lambda d: find_visible(d, dialog_css), timeout=10))
 
 
 def find_visible(driver: WebDriver, css: str) -> Optional[WebElement]:

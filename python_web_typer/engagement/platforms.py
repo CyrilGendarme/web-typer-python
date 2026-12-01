@@ -5,7 +5,7 @@ the CSS scopes only narrow the search and fall back to the whole page.
 
 import logging
 import random
-from typing import Dict, Iterator
+from typing import Dict, Iterator, Optional
 
 from selenium.webdriver.remote.webdriver import WebDriver
 
@@ -45,6 +45,7 @@ _FOLLOWING_LABELS = (
     "abonné(e)",
     "suivi",
     "suivie",
+    "suivi(e)",
     "gevolgd",
     "volgend",
     "abonniert",
@@ -172,6 +173,9 @@ INSTAGRAM = PlatformSpec(
         following_url="https://www.instagram.com/{me}/following/",
         steps=(_FOLLOWING_LABELS, _UNFOLLOW_LABELS),
         scope_css='div[role="dialog"]',
+        # Loaded directly, /following/ shows the profile: the list opens from the
+        # "12 following" link (its href is "#" since 2026-11)
+        open_list_re=r"^[\d.,\s  ]+[km]?\s*(?:following|suivi\(e\)s?|suivis?|abonnements?|gevolgd|volgend|abonniert)$",
     ),
     login_url="https://www.instagram.com/accounts/login/",
     profile_url_re=r"^https://www\.instagram\.com/([a-z0-9._]+)" + _END,
@@ -182,6 +186,9 @@ INSTAGRAM = PlatformSpec(
     follow_labels=FOLLOW_LABELS,
     listing_pages=_instagram_listing_pages,
     listing_scope_css='div[role="dialog"]',
+    # Loaded directly, /followers/ shows the profile: the list opens from its
+    # "1 234 followers" link (href "#" since 2026-11)
+    listing_open_re=r"^[\d.,\s  ]+[km]?\s*(?:followers?|abonné\(e\)s|abonnés|abonné|volgers|follower)$",
 )
 
 
@@ -203,7 +210,9 @@ SOUNDCLOUD = PlatformSpec(
         search_url="https://soundcloud.com/search/sounds?q={query}",
         post_url_re=(
             r"^https://soundcloud\.com/("
-            r"(?!(?:search|discover|you|stream|charts|upload|pages|settings|messages|notifications|tags|stations)/)"
+            r"(?!(?:search|discover|you|stream|charts|upload|pages|settings|messages|notifications|tags|stations"
+            # Footer pages ("Artist Resources", "Newsroom", "Legal"...)
+            r"|getstarted|company|legal|creators|artists|imprint|terms-of-use|jobs|premium|go|help)/)"
             r"[a-z0-9_-]+/"
             r"(?!(?:sets|likes|followers|following|tracks|albums|reposts|popular-tracks|comments|spotlight)(?:[/?#]|$))"
             r"[a-z0-9_-]+)" + _END
@@ -225,10 +234,12 @@ SOUNDCLOUD = PlatformSpec(
     reserved_ids=frozenset(
         "search discover stream upload you feed charts pages people terms-of-use imprint "
         "settings messages notifications signin mobile pro artists popular tags stations "
-        "jobs creators premium go".split()
+        "jobs creators premium go topic topics transparency-reports legal newsroom imprint "
+        "cookies artist-resources".split()
     ),
     results_scope_css="main, #content",
     profile_header_css=".profileHeader, .infoStats",
+    follow_button_css=".userInfoBar__buttons",
 )
 
 MIXCLOUD = PlatformSpec(
@@ -309,6 +320,49 @@ RUMBLE = PlatformSpec(
     profile_url_re=r"^https://rumble\.com/((?:c|user)/[^/?#]+)" + _END,
 )
 
+# Live categories offered in the GUI, (slug, label): slugs checked on the sites
+# (2026-11). Any other slug can be added by hand to AUTO_FOLLOW[...]["categories"].
+_TWITCH_CATEGORIES = (
+    ("music", "Music"),
+    ("djs", "DJs"),
+    ("just-chatting", "Just Chatting"),
+    ("art", "Art"),
+    ("special-events", "Special Events"),
+    ("asmr", "ASMR"),
+    ("software-and-game-development", "Software & Game Development"),
+)
+_KICK_CATEGORIES = (
+    ("music-stations", "Music Stations"),
+    ("live-dj", "Live DJ"),
+    ("live-music", "Live Music"),
+    ("music-production", "Music Production"),
+    ("just-chatting", "Just Chatting"),
+    ("irl", "IRL"),
+    ("special-events", "Special Events"),
+    ("asmr", "ASMR"),
+)
+
+# Kick's own channel API, called from the Kick tab (same origin, same cookies)
+_KICK_FOLLOWERS_JS = r"""
+const [slug, done] = [arguments[0], arguments[arguments.length - 1]];
+fetch('/api/v2/channels/' + encodeURIComponent(slug), {headers: {Accept: 'application/json'}})
+    .then(r => r.ok ? r.json() : null)
+    .then(data => {
+        // A string in v2 ("76")
+        const count = data ? parseInt(data.followers_count ?? data.followersCount, 10) : NaN;
+        done(Number.isFinite(count) ? count : null);
+    })
+    .catch(() => done(null));
+"""
+
+
+def _kick_follower_count(driver: WebDriver, account_id: str) -> Optional[int]:
+    """Kick hides the follower count of a live channel: asked to its API instead."""
+    driver.set_script_timeout(10)
+    count = driver.execute_async_script(_KICK_FOLLOWERS_JS, account_id)
+    return int(count) if count is not None else None
+
+
 KICK = PlatformSpec(
     name="kick",
     chat=ChatSpec(
@@ -324,10 +378,13 @@ KICK = PlatformSpec(
     ),
     login_url="https://kick.com/",
     search_url="https://kick.com/search?query={query}",
+    category_url="https://kick.com/category/{category}",
+    categories=_KICK_CATEGORIES,
+    follower_count=_kick_follower_count,
     profile_url_re=r"^https://kick\.com/([a-z0-9_-]+)" + _END,
     reserved_ids=frozenset(
         "search categories category browse following dashboard terms-of-service "
-        "privacy-policy community-guidelines dmca-policy signup login video clips".split()
+        "privacy-policy community-guidelines dmca-policy signup login video clips applications".split()
     ),
 )
 
@@ -346,6 +403,10 @@ TWITCH = PlatformSpec(
     ),
     login_url="https://www.twitch.tv/login",
     search_url="https://www.twitch.tv/search?term={query}&type=channels",
+    # Live channels of the category, fewest viewers first: the small channels
+    # max_followers lets through come before the profile visits run out
+    category_url="https://www.twitch.tv/directory/category/{category}?sort=VIEWER_COUNT_ASC",
+    categories=_TWITCH_CATEGORIES,
     profile_url_re=r"^https://www\.twitch\.tv/([a-z0-9_]{3,25})" + _END,
     reserved_ids=frozenset(
         "directory search videos settings downloads jobs turbo prime subscriptions "

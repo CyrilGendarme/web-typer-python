@@ -484,5 +484,5 @@ def present_human_check(driver: WebDriver) -> None:
     try:
         driver.switch_to.window(driver.current_window_handle)  # activates the tab / window
         driver.execute_script(_SCROLL_TO_CHALLENGE_JS, _HUMAN_CHECK_FRAMES)
-    except WebDriverException as e:
+    except Exception as e:  # best effort: the operator can still find it themselves
         logger.debug("Couldn't bring the challenge into view: %s", e)

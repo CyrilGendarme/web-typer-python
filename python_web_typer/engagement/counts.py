@@ -40,6 +40,12 @@ _NUMBER = r"(?<![\w.,])(\d(?:[\d.,'   ]*\d)?)"
 _SUFFIX = r"(?:[   ]*(" + "|".join(sorted(_MULTIPLIERS, key=len, reverse=True)) + r")(?![a-zà-ÿ])\.?)?"
 
 
+# Between a number and its word: spaces, one line break (Twitch "62,9 k\nfollowers")
+# and the French elision (YouTube "15,8 M d’abonnés")
+_SPACES = "[ \\t\u00a0\u202f]*"
+_GAP = _SPACES + r"\n?" + _SPACES + r"(?:d['’]" + _SPACES + r"|de )?"
+
+
 def parse_count(number: str, suffix: Optional[str] = None) -> int:
     """parse_count("1,2", "k") -> 1200, parse_count("12.345") -> 12345"""
     digits = re.sub(r"[\s'  ]", "", number)
@@ -67,7 +73,7 @@ def find_follower_count(
     lowered = text.lower()
     words_re = _words_pattern(words)
 
-    number_first = re.search(_NUMBER + _SUFFIX + r"[   ]*" + words_re, lowered)
+    number_first = re.search(_NUMBER + _SUFFIX + _GAP + words_re, lowered)
     if number_first:
         return parse_count(number_first.group(1), number_first.group(2))
 

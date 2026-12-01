@@ -16,6 +16,7 @@ from ..webpage_interactions.simulate_click import simulate_click
 from .dom import (
     collect_profile_links,
     find_follow_button,
+    open_list_dialog,
     find_follow_buttons_with_profiles,
     scroll_scope,
     wait_for,
@@ -44,6 +45,9 @@ class UnfollowSpec:
     steps: Tuple[Tuple[str, ...], ...]
     scope_css: Optional[str] = None
     on_profile: bool = False
+    # Text of the link clicked when scope_css isn't on the page once loaded (a list
+    # opening in a dialog); a JS regex, matched case-insensitively
+    open_list_re: Optional[str] = None
 
 
 def normalize_keep_list(spec, entries: Iterable[str]) -> Set[str]:
@@ -170,7 +174,7 @@ def _run_on_profiles(session: UnfollowSession, keep: Set[str]) -> None:
         driver.get(url)
         button = wait_for(
             driver,
-            lambda d: find_follow_button(d, unfollow.steps[0], spec.profile_header_css),
+            lambda d: find_follow_button(d, unfollow.steps[0], spec.button_scope),
             timeout=8,
         )
         if button is None:
@@ -202,4 +206,13 @@ def run_unfollow(session: UnfollowSession, settings: dict, keep: Set[str]) -> No
             session.driver.current_url,
         )
         return
+    _open_list(session)
     (_run_on_profiles if spec.unfollow.on_profile else _run_in_list)(session, keep)
+
+
+def _open_list(session: UnfollowSession) -> None:
+    """Opens the following list when it shows in a dialog behind a link."""
+    unfollow = session.spec.unfollow
+    if unfollow.open_list_re and unfollow.scope_css:
+        if not open_list_dialog(session.driver, unfollow.scope_css, unfollow.open_list_re):
+            logger.info("[%s] Couldn't open the following list", session.spec.name)

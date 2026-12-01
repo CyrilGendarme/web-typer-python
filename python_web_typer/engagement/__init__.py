@@ -32,9 +32,18 @@ from ..config import (
 from ..humanize import draw
 from .chat import chat_page_url, run_chat
 from .engine import FollowSession, run_listing, run_search
-from .login import BadCredentials, BotBlocked, auto_login, check_session, credentials, login_platforms
+from .login import (
+    BadCredentials,
+    BotBlocked,
+    auto_login,
+    check_session,
+    credentials,
+    login_platforms,
+    site_session,
+)
 from .like import LIKED, LikeSession, likes_store_key, run_like
 from .own_posts import OwnPostsSession, run_own_posts
+from .session import limited
 from .platforms import PLATFORMS
 from .store import FOLLOWED, UNFOLLOWED, FollowedStore, ReadOnlyStore
 from .unfollow import UnfollowSession, normalize_keep_list, run_unfollow
@@ -70,6 +79,20 @@ __all__ = [
 logger = logging.getLogger(__name__)
 
 
+def _logged_in(driver: WebDriver, platform: str, dry_run: bool) -> bool:
+    """
+    Checked once the platform's tab is open: logged out, an action would only meet
+    login walls (or act on public pages that look alike). A dry run only warns.
+    """
+    if site_session(driver, platform) is not False:  # unknown: let it go on
+        return True
+    if dry_run:
+        logger.warning("[%s] Not logged in: a real run would stop here (python main.py login %s)", platform, platform)
+        return True
+    logger.error("[%s] Not logged in, skipped: python main.py login %s", platform, platform)
+    return False
+
+
 def _dry(dry_run: bool) -> str:
     return "[dry-run] " if dry_run else ""
 
@@ -90,7 +113,7 @@ def enabled_platforms() -> List[str]:
 def _quota(store: FollowedStore, platform: str, status: str, per_run, per_24h) -> int:
     # Both caps drawn anew each run, never above their configured max
     remaining_24h = draw(per_24h) - store.count_last_24h(platform, status)
-    return min(draw(per_run), remaining_24h)
+    return min(limited(draw(per_run)), remaining_24h)
 
 
 def auto_follow(
@@ -117,9 +140,13 @@ def auto_follow(
 
         logger.info("[%s] %sFollowing up to %d accounts", platform, _dry(dry_run), quota)
         spec.open_tab(driver)
-        session = FollowSession(driver, _for_run(store, dry_run), spec, quota, dry_run=dry_run)
+        if not _logged_in(driver, platform, dry_run):
+            return 0
+        session = FollowSession(
+            driver, _for_run(store, dry_run), spec, quota, dry_run=dry_run, excluded=_never_follow(platform)
+        )
         (run_listing if spec.listing_pages else run_search)(session, settings)
-        logger.info("[%s] Done: %d followed", platform, session.count)
+        logger.info("[%s] %sDone: %d followed", platform, _dry(dry_run), session.count)
         return session.count
     finally:
         if own_store:
@@ -146,6 +173,21 @@ def unfollow_settings(platform: str) -> Dict:
     settings = {**AUTO_UNFOLLOW_DEFAULTS, **AUTO_UNFOLLOW.get(platform, {})}
     settings["own_account"] = settings["own_account"] or OWN_ACCOUNTS.get(platform, "")
     return settings
+
+
+def _never_follow(platform: str) -> frozenset:
+    """
+    Your own account and the unfollow keep list: following them is pointless (yours)
+    or already done on purpose (kept), and a follow / unfollow cycle on a kept
+    account would toggle it.
+    """
+    try:
+        return frozenset(keep_list(platform))
+    except ValueError as e:  # a typo in the keep list mustn't stop the follows
+        logger.warning("%s: only the valid entries are skipped by follow", e)
+        own = unfollow_settings(platform).get("own_account")
+        account = PLATFORMS[platform].resolve_account(own) if own else None
+        return frozenset([account] if account else [])
 
 
 def keep_list(platform: str) -> Set[str]:
@@ -196,9 +238,11 @@ def auto_unfollow(
             len(keep),
         )
         spec.open_tab(driver)
+        if not _logged_in(driver, platform, dry_run):
+            return 0
         session = UnfollowSession(driver, _for_run(store, dry_run), spec, quota, dry_run=dry_run)
         run_unfollow(session, settings, keep)
-        logger.info("[%s] Done: %d unfollowed", platform, session.count)
+        logger.info("[%s] %sDone: %d unfollowed", platform, _dry(dry_run), session.count)
         return session.count
     finally:
         if own_store:
@@ -242,9 +286,11 @@ def auto_like(
 
         logger.info("[%s] %sLiking up to %d posts", platform, _dry(dry_run), quota)
         spec.open_tab(driver)
+        if not _logged_in(driver, platform, dry_run):
+            return 0
         session = LikeSession(driver, _for_run(store, dry_run), spec, quota, dry_run=dry_run)
         run_like(session, settings)
-        logger.info("[%s] Done: %d liked", platform, session.count)
+        logger.info("[%s] %sDone: %d liked", platform, _dry(dry_run), session.count)
         return session.count
     finally:
         if own_store:
@@ -261,7 +307,8 @@ def chat_platforms(configured_only: bool = False) -> List[str]:
     """Platforms with live chat support (with a channel / chat_url set, if asked)."""
     names = [name for name, spec in PLATFORMS.items() if spec.chat and name in AUTO_CHAT]
     if configured_only:
-        names = [n for n in names if chat_settings(n)["channel"] or chat_settings(n)["chat_url"]]
+        # Same test as check_chat_settings: Rumble needs a chat_url, a channel isn't enough
+        names = [n for n in names if chat_page_url(PLATFORMS[n], chat_settings(n))]
     return names
 
 
@@ -325,12 +372,14 @@ def auto_own_posts(
     store = store or FollowedStore(AUTO_FOLLOW_DB_PATH)
 
     try:
-        quota = draw(settings["max_posts"])
+        quota = limited(draw(settings["max_posts"]))
         logger.info("[%s] %sUpdating up to %d of your posts (%s)", platform, _dry(dry_run), quota, me)
         spec.open_tab(driver)
+        if not _logged_in(driver, platform, dry_run):
+            return 0
         session = OwnPostsSession(driver, _for_run(store, dry_run), spec, quota, dry_run=dry_run)
         run_own_posts(session, settings, me)
-        logger.info("[%s] Done: %d posts updated", platform, session.count)
+        logger.info("[%s] %sDone: %d posts updated", platform, _dry(dry_run), session.count)
         return session.count
     finally:
         if own_store:

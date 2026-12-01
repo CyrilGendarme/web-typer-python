@@ -56,6 +56,7 @@ def observe_dom_changes_with_trigger(
     on_detected: Optional[Callable[[str], None]] = None,
     on_cleared: Optional[Callable[[], None]] = None,
     clear_after_polls: int = 4,
+    still_active: Optional[Callable[[], bool]] = None,
 ) -> None:
     """
     Polls the page and enqueues `task_enum` when any watched item appears.
@@ -67,7 +68,9 @@ def observe_dom_changes_with_trigger(
 
     `detector(driver)` (description or None) replaces the watched_* lists when
     given. `on_detected(description)` is called when the trigger appears,
-    `on_cleared()` when it is gone again, i.e. missing from `clear_after_polls`
+    `on_cleared()` when it is gone again. `still_active()`, if given, says whether
+    the reaction to the last trigger still stands: once it doesn't, the trigger is
+    re-armed. Gone again means missing from `clear_after_polls`
     polls in a row (widgets such as Cloudflare Turnstile redraw themselves, which
     would otherwise read as solved for an instant).
     """
@@ -111,6 +114,11 @@ def observe_dom_changes_with_trigger(
                 return
             continue
 
+        if was_detected and still_active is not None and not still_active():
+            # Released from elsewhere (task over): re-armed, so a trigger still showing
+            # where the next task works triggers again
+            was_detected = False
+            misses = 0
         if not match:
             if was_detected:
                 misses += 1
@@ -123,7 +131,11 @@ def observe_dom_changes_with_trigger(
         if not was_detected:
             logger.info("[DOM OBSERVER] Trigger detected: %s", match)
             if on_detected:
-                on_detected(match)
+                try:
+                    on_detected(match)
+                except WebDriverException as e:
+                    # The next polls tell whether the browser is gone (handled above)
+                    logger.warning("[DOM OBSERVER] Trigger callback failed: %s", str(e).splitlines()[0])
             if task_queue:
                 task_queue.add_task(
                     task_enum,

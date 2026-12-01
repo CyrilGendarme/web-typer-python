@@ -22,7 +22,7 @@ from ..webpage_interactions.simulate_click import simulate_click
 from ..webpage_interactions.simulate_typing import simulate_typing
 from .dom import find_editable, find_follow_button, wait_for, wait_until_emptied
 from .messages import pick_message, recent_messages
-from .session import ActionSession
+from .session import ActionSession, limited
 
 __all__ = [
     "ChatSpec",
@@ -85,15 +85,20 @@ class ChatSession(ActionSession):
 
 
 def type_and_submit(
-    driver: WebDriver, field, message: str, submit_labels: Sequence[str] = ()
+    driver: WebDriver,
+    field,
+    message: str,
+    submit_labels: Sequence[str] = (),
+    refind: Optional[Callable] = None,
 ) -> bool:
     """
     Types `message` like a person, then submits with Enter, or with the button
     labelled `submit_labels` (looked up after typing: it is often disabled before).
-    True once the field emptied, i.e. the page accepted the message.
+    True once the field emptied, i.e. the page accepted the message. `refind()`
+    finds the field again if the page replaces it while typing.
     """
-    simulate_typing(
-        driver, field, message, shall_focus_out_after_typing=False, clear_first=False
+    field = simulate_typing(
+        driver, field, message, shall_focus_out_after_typing=False, clear_first=False, refind=refind
     )
     if not submit_labels:
         ensure_focus(driver)
@@ -113,12 +118,23 @@ def _send(driver: WebDriver, spec, message: str, dry_run: bool = False) -> Optio
     field = wait_for(driver, lambda d: find_editable(d, spec.chat.input_css), timeout=15)
     if field is None:
         return None
-    return True if dry_run else type_and_submit(driver, field, message)
+    refind = lambda: find_editable(driver, spec.chat.input_css)  # noqa: E731
+    return True if dry_run else type_and_submit(driver, field, message, refind=refind)
 
 
-def _open_chat(driver: WebDriver, spec, url: str) -> Optional[str]:
-    """Opens the chat page in the platform's tab, returns its window handle (None if not live)."""
+def _open_chat(driver: WebDriver, spec, url: str, dry_run: bool = False) -> Optional[str]:
+    """
+    Opens the chat page in the platform's tab, returns its window handle (None if
+    not live, or logged out: a chat doesn't take a visitor's message).
+    """
+    from .login import site_session  # login imports the platforms, which import this module
+
     spec.open_tab(driver)
+    if site_session(driver, spec.name) is False:
+        if not dry_run:
+            logger.error("[%s] Not logged in, chat skipped: python main.py login %s", spec.name, spec.name)
+            return None
+        logger.warning("[%s] Not logged in: a real run would stop here (python main.py login %s)", spec.name, spec.name)
     driver.get(url)
     if spec.chat.resolve_url:
         resolved = spec.chat.resolve_url(driver)
@@ -147,11 +163,11 @@ def run_chat(
         if not url:
             logger.warning("[%s] No channel / chat_url configured, skipping", spec.name)
             continue
-        window = _open_chat(driver, spec, url)
+        window = _open_chat(driver, spec, url, dry_run)
         if window is None:
             continue
         windows[spec.name] = window
-        quota = 1 if dry_run else draw(settings["max_messages"])
+        quota = 1 if dry_run else limited(draw(settings["max_messages"]))
         sessions[spec.name] = ChatSession(driver, None, spec, quota=quota, dry_run=dry_run)
         next_at[spec.name] = time.monotonic() + (0 if dry_run else draw(settings["interval"]))
         recent[spec.name] = recent_messages(settings["messages"])

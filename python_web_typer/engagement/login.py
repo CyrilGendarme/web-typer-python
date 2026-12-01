@@ -17,6 +17,7 @@ import os
 import re
 import time
 from dataclasses import dataclass
+from urllib.parse import urlparse
 from typing import Callable, Dict, List, Optional, Tuple
 
 from selenium.common.exceptions import (
@@ -221,7 +222,11 @@ LOGIN_SPECS: Dict[str, LoginSpec] = {
             # Enter in the password field doesn't always submit
             submit(None, *_CONTINUE_LABELS),
         ),
-        logged_out_css='[data-testid="top-nav-login-button"], [data-testid="top-nav-login-button-your-account"]',
+        # The top bar's login button, or any link to the login page (2026-11 layout)
+        logged_out_css=(
+            '[data-testid="top-nav-login-button"], [data-testid="top-nav-login-button-your-account"], '
+            'a[href="/login/"], a[href="https://www.mixcloud.com/login/"]'
+        ),
     ),
     # Google account: email -> Next -> password
     "youtube": LoginSpec(
@@ -576,8 +581,38 @@ def is_logged_in(driver: WebDriver, platform: str) -> Optional[bool]:
             return False
     except WebDriverException:
         return None
-    # Without a session cookie to check, the absence of the login control is the sign
-    return None if spec.session_cookie else True
+    if spec.session_cookie:
+        return None
+    # Without a session cookie to check, the absence of the login control is the sign,
+    # but only on a loaded page that isn't a check: a security check page (Rumble)
+    # or a half-drawn one (Mixcloud) has no login control either
+    try:
+        if driver.execute_script("return document.readyState") != "complete" or find_human_check(driver):
+            return None
+    except WebDriverException:
+        return None
+    return True
+
+
+def session_state(driver: WebDriver, platform: str) -> Optional[bool]:
+    """
+    Logged in or not, told from any page of the site (not only the login page):
+    the session cookie decides once the page is loaded, else is_logged_in.
+    None while it can't tell.
+    """
+    spec = LOGIN_SPECS.get(platform)
+    if spec is None:
+        return True
+    if not spec.session_cookie:
+        return is_logged_in(driver, platform)
+    try:
+        if driver.get_cookie(spec.session_cookie):
+            return True
+        if driver.execute_script("return document.readyState") != "complete" or find_human_check(driver):
+            return None
+    except WebDriverException:
+        return None
+    return False
 
 
 def _wait_session(run: "_LoginRun", timeout: float, after_check: Optional[float] = None) -> bool:
@@ -606,11 +641,45 @@ def _wait_session(run: "_LoginRun", timeout: float, after_check: Optional[float]
     return False
 
 
+def _settled_state(driver: WebDriver, platform: str, probe: Callable, timeout: float) -> Optional[bool]:
+    """
+    probe(driver, platform) until it tells, None if it didn't within `timeout`. An
+    "in" told by an absence only (no session cookie to check) must still hold a
+    moment later: single-page sites draw their login control after the load.
+    """
+    states = {True: "in", False: "out"}
+    state = wait_for(driver, lambda d: states.get(probe(d, platform)), timeout=timeout)
+    if state == "in" and not LOGIN_SPECS[platform].session_cookie:
+        cancellable_sleep(3)
+        if probe(driver, platform) is not True:
+            state = wait_for(driver, lambda d: states.get(probe(d, platform)), timeout=5)
+    return None if state is None else state == "in"
+
+
 def _initial_state(driver: WebDriver, platform: str) -> Optional[bool]:
     """Logged in or out once the login page told, None if it didn't within a few seconds."""
-    states = {True: "in", False: "out"}
-    state = wait_for(driver, lambda d: states.get(is_logged_in(d, platform)), timeout=10)
-    return None if state is None else state == "in"
+    return _settled_state(driver, platform, is_logged_in, timeout=10)
+
+
+def site_session(driver: WebDriver, platform: str, timeout: float = 15) -> Optional[bool]:
+    """
+    Logged in or not, from the platform's tab (switched to beforehand). A tab that
+    isn't on the site yet (new, blank) is sent to its home page first: read there,
+    a blank page would look logged out, or logged in. `timeout`: Kick draws its
+    login button 10+ seconds after the load.
+    """
+    if platform not in LOGIN_SPECS:
+        return True
+    parts = urlparse(PLATFORMS[platform].profile_url.format(id=""))
+    home = f"{parts.scheme}://{parts.netloc}/"  # profile_url "https://site/{id}/" gives "//" otherwise
+    if _host(driver.current_url) != _host(home):
+        driver.get(home)
+    return _settled_state(driver, platform, session_state, timeout)
+
+
+def _host(url: str) -> str:
+    host = (urlparse(url).hostname or "").lower()
+    return host[4:] if host.startswith("www.") else host
 
 
 def check_session(driver: WebDriver, platform: str) -> Optional[bool]:

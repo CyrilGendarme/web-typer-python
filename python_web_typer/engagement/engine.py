@@ -4,8 +4,8 @@ import logging
 import random
 import re
 from dataclasses import dataclass
-from typing import Callable, FrozenSet, Iterator, Optional, Tuple
-from urllib.parse import quote_plus
+from typing import Callable, FrozenSet, Iterator, List, Optional, Tuple
+from urllib.parse import quote, quote_plus
 
 from selenium.common.exceptions import WebDriverException
 from selenium.webdriver.remote.webdriver import WebDriver
@@ -28,6 +28,7 @@ from .dom import (
     collect_profile_links,
     find_follow_button,
     find_follow_buttons_with_profiles,
+    open_list_dialog,
     read_text,
     scroll_scope,
     wait_for,
@@ -86,11 +87,25 @@ class PlatformSpec:
     follow_labels: Tuple[str, ...] = FOLLOW_LABELS
     # Search mode
     search_url: Optional[str] = None  # contains {query}
+    # Live directory of one category (contains {category}), browsed like a search;
+    # `categories` are the (slug, label) choices offered in the GUI
+    category_url: Optional[str] = None
+    categories: Tuple[Tuple[str, str], ...] = ()
+    # (driver, account_id) -> follower count, when the profile page doesn't show it
+    # (Kick hides it while the channel is live)
+    follower_count: Optional[Callable[[WebDriver, str], Optional[int]]] = None
     results_scope_css: Optional[str] = "main"
     profile_header_css: Optional[str] = "main"
+    # Where the profile's own follow button is, when not in profile_header_css (the
+    # first element matching it is searched, never the whole page: sidebars carry
+    # follow buttons of other accounts)
+    follow_button_css: Optional[str] = None
     # Listing mode: (driver, spec, settings) -> URLs of pages listing accounts
     listing_pages: Optional[Callable[..., Iterator[str]]] = None
     listing_scope_css: Optional[str] = None
+    # Text of the link opening the list when listing_scope_css isn't on the page once
+    # loaded (Instagram's followers dialog); a JS regex, matched case-insensitively
+    listing_open_re: Optional[str] = None
     # How to undo follows (unfollow.UnfollowSpec)
     unfollow: Optional[UnfollowSpec] = None
     # How to find and like posts (like.LikeSpec)
@@ -99,6 +114,11 @@ class PlatformSpec:
     chat: Optional[ChatSpec] = None
     # Where your own posts are and how to comment them (own_posts.OwnPostsSpec)
     own_posts: Optional[OwnPostsSpec] = None
+
+    @property
+    def button_scope(self) -> Optional[str]:
+        """CSS of the area holding a profile's own follow / unfollow button."""
+        return self.follow_button_css or self.profile_header_css
 
     def open_tab(self, driver: WebDriver) -> None:
         """
@@ -178,24 +198,37 @@ class FollowSession(ActionSession):
 # ---------------------------
 
 
+def _sources(spec: PlatformSpec, settings: dict) -> List[Tuple[str, str]]:
+    """(label for the log, URL) of the result pages to go through: searches and categories."""
+    sources = []
+    if spec.search_url:
+        sources += [(term, spec.search_url.format(query=quote_plus(term))) for term in settings.get("search_terms") or ()]
+    if spec.category_url:
+        slugs = [slug.strip().lower() for slug in settings.get("categories") or ()]
+        sources += [
+            (f"category {slug}", spec.category_url.format(category=quote(slug))) for slug in slugs if slug
+        ]
+    return sources
+
+
 def run_search(session: FollowSession, settings: dict) -> None:
     driver, spec, store = session.driver, session.spec, session.store
     # Drawn anew for each account; skips above the hard cap are never reconsidered
     max_followers = settings["max_followers"]
     max_followers_cap = upper_bound(max_followers)
-    terms = list(settings.get("search_terms") or ())
-    if not terms:
-        logger.warning("[%s] No search_terms configured", spec.name)
+    sources = _sources(spec, settings)
+    if not sources:
+        logger.warning("[%s] No search_terms or categories configured", spec.name)
         return
-    random.shuffle(terms)
+    random.shuffle(sources)
 
     def profiles(d: WebDriver):
         return collect_profile_links(d, spec.profile_url_re, spec.results_scope_css)
 
-    for term in terms:
+    for term, source_url in sources:
         if session.done:
             return
-        driver.get(spec.search_url.format(query=quote_plus(term)))
+        driver.get(source_url)
         if not wait_for(driver, profiles, timeout=15):
             logger.info("[%s] No results for %r", spec.name, term)
             continue
@@ -210,7 +243,9 @@ def run_search(session: FollowSession, settings: dict) -> None:
             if session.done or visits >= max_visits:
                 break
             account_id = spec.account_id(url)
-            if not account_id or store.is_known(spec.name, account_id, max_followers_cap):
+            if not account_id or account_id in session.excluded:
+                continue
+            if store.is_known(spec.name, account_id, max_followers_cap):
                 continue
 
             # Skip the profile visit when the search card already shows the count
@@ -228,6 +263,11 @@ def run_search(session: FollowSession, settings: dict) -> None:
                     lambda d: find_follower_count(read_text(d, spec.profile_header_css)),
                     timeout=10,
                 )
+            if count is None and spec.follower_count:
+                try:
+                    count = spec.follower_count(driver, account_id)
+                except WebDriverException as e:
+                    logger.debug("[%s] Follower count lookup failed: %s", spec.name, str(e).splitlines()[0])
             if count is None:
                 logger.info("[%s] Follower count of %s not found", spec.name, account_id)
                 continue
@@ -237,7 +277,7 @@ def run_search(session: FollowSession, settings: dict) -> None:
 
             button = wait_for(
                 driver,
-                lambda d: find_follow_button(d, spec.follow_labels, spec.profile_header_css),
+                lambda d: find_follow_button(d, spec.follow_labels, spec.button_scope),
                 timeout=8,
             )
             if button is None:
@@ -247,6 +287,12 @@ def run_search(session: FollowSession, settings: dict) -> None:
                 continue
 
             session.browse_pause()
+            # Pages re-render their header while loading (Twitch): the button found
+            # before the pause may be detached by now
+            try:
+                button = find_follow_button(driver, spec.follow_labels, spec.button_scope) or button
+            except WebDriverException:
+                pass
             session.click_follow(button, account_id, url, count)
 
 
@@ -262,6 +308,9 @@ def run_listing(session: FollowSession, settings: dict) -> None:
         if session.done:
             return
         driver.get(page_url)
+        if spec.listing_open_re and not open_list_dialog(driver, spec.listing_scope_css, spec.listing_open_re):
+            logger.info("[%s] Couldn't open the list on %s", spec.name, page_url)
+            continue
         if not wait_for(
             driver,
             lambda d: find_follow_buttons_with_profiles(
@@ -282,7 +331,7 @@ def run_listing(session: FollowSession, settings: dict) -> None:
                 driver, spec.follow_labels, spec.profile_url_re, spec.listing_scope_css
             ):
                 account_id = spec.account_id(url)
-                if not account_id or account_id in seen:
+                if not account_id or account_id in seen or account_id in session.excluded:
                     continue
                 seen.add(account_id)
                 fresh = True

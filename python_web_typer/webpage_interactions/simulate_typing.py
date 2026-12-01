@@ -1,3 +1,6 @@
+from typing import Callable, Optional
+
+from selenium.common.exceptions import StaleElementReferenceException
 from selenium.webdriver.remote.webdriver import WebDriver
 from selenium.webdriver.remote.webelement import WebElement
 
@@ -29,7 +32,8 @@ def simulate_typing(
     shall_focus_out_after_typing: bool = True,
     javascript_key_events_to_be_mimiced: bool = False,
     clear_first: bool = True,
-) -> None:
+    refind: Optional[Callable[[], Optional[WebElement]]] = None,
+) -> WebElement:
     """
     Simulates typing characters into an input field with delays and triggers related events.
 
@@ -43,6 +47,10 @@ def simulate_typing(
         listen to events send_keys doesn't reach. Synthetic events have isTrusted=false.
     :param clear_first: Clear the field before typing. Rich chat editors (contenteditable)
         can break on a programmatic clear and are emptied by the page after sending anyway.
+    :param refind: Finds the field again when the page replaced it while typing
+        (Instagram redraws its comment box at the first keystroke); typing goes on
+        from the same character. Without it, the StaleElementReferenceException is raised.
+    :return: the field typed into last (a replacement, if the page swapped it)
     """
 
     ensure_focus(driver)
@@ -53,10 +61,18 @@ def simulate_typing(
         # Mimic natural typing speed
         cancellable_sleep(draw(delay))
         ensure_focus(driver)  # the operator may have moved on during the pause
-        element.send_keys(char)
+        try:
+            element.send_keys(char)
+        except StaleElementReferenceException:
+            replacement = refind() if refind else None
+            if replacement is None:
+                raise
+            element = replacement
+            element.send_keys(char)
 
         if javascript_key_events_to_be_mimiced:
             driver.execute_script(_DISPATCH_KEY_EVENTS_JS, element, char)
 
     if shall_focus_out_after_typing:
         driver.execute_script(_DISPATCH_FOCUS_OUT_JS, element)
+    return element

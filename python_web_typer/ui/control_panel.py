@@ -16,11 +16,14 @@ from dataclasses import dataclass
 from typing import Callable, List, Optional
 
 from PyQt6.QtCore import QObject, Qt, QThread, pyqtSignal
-from PyQt6.QtGui import QCloseEvent, QFont
+from PyQt6.QtGui import QCloseEvent, QFont, QStandardItem, QStandardItemModel
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QStyle,
+    QStyleOptionComboBox,
+    QStylePainter,
     QDoubleSpinBox,
     QFormLayout,
     QGroupBox,
@@ -44,7 +47,9 @@ from ..cancellation import (
     Cancelled,
     HoldTimeout,
     cancellable_sleep,
+    count_task_holds,
     hold_actions,
+    is_held,
     release_actions,
     request_cancel,
     reset_cancel,
@@ -73,6 +78,7 @@ from ..engagement import (
     unfollow_settings,
 )
 from ..humanize import Humanized
+from ..keep_awake import keep_awake
 from ..user_settings import save_user_settings
 from ..webpage_interactions.consent import start_consent_refuser
 from ..webpage_interactions.human_check import (
@@ -174,12 +180,84 @@ class LinesEdit(QPlainTextEdit):
         )
 
 
+class ChecksCombo(QComboBox):
+    """
+    Dropdown of checkable items (value, label). Emits `changed` with the checked
+    values, in list order. Values not among the choices (set by hand in the
+    settings file) are kept as extra checked items.
+    """
+
+    changed = pyqtSignal(object)
+
+    def __init__(self, choices, checked: List[str]):
+        super().__init__()
+        checked = [c for c in checked or () if c]
+        known = {value for value, _ in choices}
+        model = QStandardItemModel(self)
+        for value, label in list(choices) + [(c, c) for c in checked if c not in known]:
+            item = QStandardItem(label)
+            item.setData(value, Qt.ItemDataRole.UserRole)
+            item.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
+            item.setCheckState(Qt.CheckState.Checked if value in checked else Qt.CheckState.Unchecked)
+            model.appendRow(item)
+        self.setModel(model)
+        # Clicking an item toggles it and keeps the list open
+        self.view().pressed.connect(self._toggle)
+        self._keep_open = False
+        self._summary = ""
+        self._refresh_text()
+
+    def _toggle(self, index) -> None:
+        item = self.model().itemFromIndex(index)
+        checked = item.checkState() == Qt.CheckState.Checked
+        item.setCheckState(Qt.CheckState.Unchecked if checked else Qt.CheckState.Checked)
+        self._keep_open = True
+        self._refresh_text()
+        self.changed.emit(self.checked_values())
+
+    def hidePopup(self) -> None:
+        if self._keep_open:
+            self._keep_open = False
+            return
+        super().hidePopup()
+
+    def checked_values(self) -> List[str]:
+        model = self.model()
+        return [
+            model.item(row).data(Qt.ItemDataRole.UserRole)
+            for row in range(model.rowCount())
+            if model.item(row).checkState() == Qt.CheckState.Checked
+        ]
+
+    def _refresh_text(self) -> None:
+        model = self.model()
+        labels = [
+            model.item(row).text()
+            for row in range(model.rowCount())
+            if model.item(row).checkState() == Qt.CheckState.Checked
+        ]
+        self._summary = ", ".join(labels) or "(none)"
+        self.setToolTip(self._summary)
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        # The box shows the checked labels, not the current item
+        painter = QStylePainter(self)
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        option.currentText = self._summary
+        painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, option)
+        painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, option)
+
+
 @dataclass(frozen=True)
 class Field:
     key: str
     label: str
-    kind: str  # "int" / "float" (Humanized), "lines", "text", "bool"
+    kind: str  # "int" / "float" (Humanized), "lines", "text", "bool", "choices"
     applies: Callable = lambda spec: True
+    # "choices": spec -> [(value, label), ...]
+    choices: Optional[Callable] = None
 
 
 _SEARCH = lambda spec: spec.search_url is not None  # noqa: E731
@@ -189,6 +267,10 @@ FOLLOW_FIELDS = (
     Field("max_follows_per_24h", "Follows per 24h", "int"),
     Field("max_followers", "Only accounts under (followers)", "int", _SEARCH),
     Field("search_terms", "Search requests", "lines", _SEARCH),
+    Field(
+        "categories", "Live categories", "choices",
+        lambda s: s.category_url is not None, choices=lambda s: s.categories,
+    ),
     Field("search_scrolls", "Result pages per search", "int", lambda s: s.search_url or s.name == "facebook"),
     Field("seed_accounts", "Follow followers of", "lines", lambda s: s.name == "instagram"),
 )
@@ -258,12 +340,17 @@ class ActionWorker(QThread):
     captcha_cleared = pyqtSignal()
     blocked = pyqtSignal(str, str)  # (title, description): the site refuses the browser, nothing to solve
 
-    def __init__(self, title: str, action: Callable, automated: bool = True):
-        """`action(driver)`; with `automated=False`, `action(None)`: it opens its own window."""
+    def __init__(self, title: str, action: Callable, automated: bool = True, count_checks: bool = True):
+        """
+        `action(driver)`; with `automated=False`, `action(None)`: it opens its own
+        window. With `count_checks`, the action is abandoned at its
+        config.HUMAN_CHECK_MAX_PER_TASK-th CAPTCHA (not for logins, which meet several).
+        """
         super().__init__()
         self.title = title
         self._action = action
         self._automated = automated
+        self._count_checks = count_checks
         self._browser_closed = threading.Event()
         self._driver = None  # for the observer callbacks
 
@@ -290,6 +377,10 @@ class ActionWorker(QThread):
         request_cancel()
 
     def run(self) -> None:
+        with keep_awake():  # a sleep would end the driver session mid-action
+            self._run()
+
+    def _run(self) -> None:
         reset_cancel()
         driver = None
         stop_observer = threading.Event()
@@ -308,7 +399,9 @@ class ActionWorker(QThread):
                 on_detected=self._on_human_check,
                 on_cleared=self._on_human_check_cleared,
                 on_browser_gone=self._on_browser_gone,
+                still_active=is_held,
             )
+            count_task_holds(self._count_checks)
             result = self._action(driver)
             logger.info("■ %s finished: %s", self.title, result)
         except Cancelled:
@@ -327,6 +420,7 @@ class ActionWorker(QThread):
             else:
                 logger.exception("■ %s failed", self.title)
         finally:
+            count_task_holds(False)
             stop_observer.set()
             release_actions()
             if driver is not None:
@@ -388,8 +482,16 @@ class ControlPanel(QMainWindow):
         self._dry_run.setToolTip(
             "Actions go through the pages and find the buttons, but click, type and record nothing"
         )
+        # Testing real actions: a cap for this session only (config.ACTION_LIMIT, not saved)
+        limit = QSpinBox()
+        limit.setRange(0, 99)
+        limit.setSpecialValueText("as configured")
+        limit.setPrefix("max ")
+        limit.setValue(config.ACTION_LIMIT or 0)
+        limit.setToolTip("Actions per platform and run, for testing. 0: the quotas set in each tab")
+        limit.valueChanged.connect(lambda value: setattr(config, "ACTION_LIMIT", value or None))
         self._status = QLabel()
-        for widget in (save, stats, login_all, chat_all, self._dry_run, self._stop):
+        for widget in (save, stats, login_all, chat_all, self._dry_run, limit, self._stop):
             toolbar.addWidget(widget)
         toolbar.addStretch()
         toolbar.addWidget(self._status)
@@ -496,7 +598,7 @@ class ControlPanel(QMainWindow):
         group = QGroupBox(title)
         form = QFormLayout(group)
         for field in fields:
-            form.addRow(field.label, self._editor(config_name, platform, field, current[field.key]))
+            form.addRow(field.label, self._editor(config_name, platform, field, current.get(field.key)))
         if extra is not None:
             form.addRow(extra)
         form.addRow(self._buttons(*buttons))
@@ -514,6 +616,9 @@ class ControlPanel(QMainWindow):
             editor.changed.connect(store)
         elif field.kind == "lines":
             editor = LinesEdit(list(value or ()))
+            editor.changed.connect(store)
+        elif field.kind == "choices":
+            editor = ChecksCombo(field.choices(PLATFORMS[platform]), list(value or ()))
             editor.changed.connect(store)
         elif field.kind == "bool":
             editor = QCheckBox()
@@ -566,11 +671,11 @@ class ControlPanel(QMainWindow):
 
     # ----- actions -----
 
-    def _start(self, title: str, action: Callable, automated: bool = True) -> None:
+    def _start(self, title: str, action: Callable, automated: bool = True, count_checks: bool = True) -> None:
         """Runs `action(driver)` in the automation browser (left open afterwards); closing its window ends it."""
         if self._worker is not None:
             return
-        self._worker = ActionWorker(title, action, automated)
+        self._worker = ActionWorker(title, action, automated, count_checks)
         self._worker.captcha.connect(self._on_captcha)
         self._worker.captcha_cleared.connect(self._close_captcha_box)
         self._worker.blocked.connect(lambda title, what: self._on_bot_blocked([(title, what)]))
@@ -606,7 +711,7 @@ class ControlPanel(QMainWindow):
             logger.info("Log in to %s in the browser, then press Stop (the browser stays open)", spec.name)
             cancellable_sleep(24 * 3600)
 
-        self._start(f"Log in to {spec.name}", action)
+        self._start(f"Log in to {spec.name}", action, count_checks=False)
 
     def _login_by_hand(self, spec) -> None:
         """A plain browser window (not automated) on the login page, for sites refusing automation."""
@@ -657,7 +762,7 @@ class ControlPanel(QMainWindow):
             problems += [f"bot protection: {', '.join(p for p, _ in bot_blocked)}"] if bot_blocked else []
             return "; ".join(problems) or f"logged in to {len(platforms)} platform(s)"
 
-        self._start("Log in to all configured", action)
+        self._start("Log in to all configured", action, count_checks=False)
 
     def _unfollow(self, platform: str, dry_run: bool) -> None:
         try:

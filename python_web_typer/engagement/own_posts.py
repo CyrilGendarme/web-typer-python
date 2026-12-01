@@ -156,7 +156,8 @@ def run_own_posts(session: OwnPostsSession, settings: dict, me: str) -> None:
                 actions.append(f"commented {pick_message(settings['messages'], recent)!r}")
             else:
                 message = pick_message(settings["messages"], recent)
-                if not type_and_submit(driver, field, message, own.comment_submit_labels):
+                refind = lambda: find_editable(driver, own.comment_input_css)  # noqa: E731
+                if not type_and_submit(driver, field, message, own.comment_submit_labels, refind):
                     # Not recorded: retried next run (the like, if done, won't be redone)
                     session.failed(post_id)
                     continue

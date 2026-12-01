@@ -56,9 +56,12 @@ from python_web_typer.engagement import (
 from python_web_typer.cancellation import (
     Cancelled,
     hold_actions,
+    is_held,
     release_actions,
     request_cancel,
 )
+from python_web_typer import config
+from python_web_typer.keep_awake import keep_awake
 from python_web_typer.config import (
     AUTO_FOLLOW_DB_PATH,
     DEBUG,
@@ -99,7 +102,7 @@ DEMO_WEBSITE = "https://www.google.com"
 
 
 def _on_browser_gone() -> None:
-    logger.info("Browser window closed, stopping")
+    logger.info("Browser unreachable (window closed, or the computer slept and the driver session ended), stopping")
     request_cancel()
 
 
@@ -123,6 +126,7 @@ def browser_session():
             detector=find_human_check,
             on_detected=lambda description: _hold_for_human_check(driver, description),
             on_cleared=release_actions,
+            still_active=is_held,
             on_browser_gone=_on_browser_gone,
         )
         yield driver, tasks_queue
@@ -256,6 +260,7 @@ def run_login(platforms) -> None:
             detector=find_human_check,
             on_detected=lambda description: _hold_for_human_check(driver, description),
             on_cleared=release_actions,
+            still_active=is_held,
             on_browser_gone=_on_browser_gone,
         )
         for platform in platforms:
@@ -341,6 +346,22 @@ def parse_args() -> argparse.Namespace:
     unfollow.add_argument(
         "--yes", action="store_true", help="skip the confirmation prompt"
     )
+    for name in ("follow", "unfollow", "like", "chat", "own-posts"):
+        commands.choices[name].add_argument(
+            "--unattended",
+            action="store_true",
+            help="nobody at the browser: a CAPTCHA the automatic attempt can't pass ends the "
+            "platform's action after config.UNATTENDED_HOLD_TIMEOUT seconds, not HUMAN_CHECK_HOLD_TIMEOUT",
+        )
+        commands.choices[name].add_argument(
+            "--limit", type=int, metavar="N", help="at most N actions per platform this run (testing)"
+        )
+        commands.choices[name].add_argument(
+            "--watch",
+            type=float,
+            metavar="SECONDS",
+            help="after each real action, leave the page as it is for SECONDS and log where it ended up",
+        )
     commands.add_parser("stats")
     commands.add_parser("demo")
     commands.add_parser("gui")
@@ -360,6 +381,14 @@ def parse_args() -> argparse.Namespace:
 
 
 def main(args: argparse.Namespace) -> None:
+    if getattr(args, "limit", None) is not None:
+        if args.limit < 1:
+            raise SystemExit("--limit must be 1 or more")
+        config.ACTION_LIMIT = args.limit
+    if getattr(args, "watch", None):
+        config.ACTION_WATCH = args.watch
+    if getattr(args, "unattended", False):
+        config.HUMAN_CHECK_HOLD_TIMEOUT = config.UNATTENDED_HOLD_TIMEOUT
     if args.command == "gui":
         # Imported here: PyQt6 is only needed for the GUI
         from python_web_typer.ui.control_panel import run_gui
@@ -409,6 +438,11 @@ def main(args: argparse.Namespace) -> None:
 
 
 if __name__ == "__main__":
+    # Redirected to a file, Windows would write the system code page: labels like
+    # "S’abonner" came out garbled
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure") and not stream.isatty():
+            stream.reconfigure(encoding="utf-8", errors="replace")
     logging.basicConfig(
         level=LOG_LEVEL,
         format="%(asctime)s %(levelname)-7s [%(threadName)s] %(name)s: %(message)s",
@@ -423,7 +457,12 @@ if __name__ == "__main__":
     # Killed (kill, systemd, timeout): stop cleanly (the automation browser stays open)
     signal.signal(signal.SIGTERM, lambda *_: request_cancel())
     try:
-        main(parse_args())
+        args = parse_args()
+        if args.command == "gui":  # the GUI keeps the computer awake per action
+            main(args)
+        else:
+            with keep_awake():  # a sleep would end the driver session mid-run
+                main(args)
     except Cancelled:
         # Browser window closed (or stop requested): not an error
         raise SystemExit("Stopped.")

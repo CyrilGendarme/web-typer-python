@@ -40,6 +40,24 @@ CAPTCHA_LOG_PATH = os.path.join(os.path.expanduser("~"), ".python_web_typer", "c
 # Seconds a CAPTCHA / verification may hold an action before it is abandoned (the
 # next platform runs). Also ends automatic checks that never let the browser through.
 HUMAN_CHECK_HOLD_TIMEOUT = 300
+# The same when nobody is at the browser (CLI --unattended, scheduled runs): only
+# long enough for the automatic attempt and for a check that passes by itself
+UNATTENDED_HOLD_TIMEOUT = 45
+# Checks met by one action (one platform) after which it is abandoned for this run:
+# a site that keeps checking the browser won't give results, insisting only makes
+# its suspicion grow
+HUMAN_CHECK_MAX_PER_TASK = 3
+
+# After each real action, the page is left alone until it stopped changing for
+# ACTION_SETTLE seconds (a redirect, an error toast or a dialog shows meanwhile),
+# ACTION_SETTLE_MAX seconds at most. A redirect is always logged.
+ACTION_SETTLE = Humanized(1.5, 2.0, min=1.0)
+ACTION_SETTLE_MAX = 10
+# Testing real actions (CLI --limit / --watch): at most this many actions per
+# platform and run (None: the configured quotas); with ACTION_WATCH (seconds) the
+# settle wait may last that long and what the page did is logged in full
+ACTION_LIMIT = None
+ACTION_WATCH = 0
 
 # Seconds between two typed characters
 TYPING_DELAY = Humanized(0.08, 0.2, min=0.03)
@@ -117,6 +135,9 @@ AUTO_FOLLOW_DEFAULTS = {
     # Search platforms: only follow accounts below this many followers
     "max_followers": Humanized(1000, 1500),
     "search_terms": AUTO_FOLLOW_SEARCH_TERMS,
+    # Twitch / Kick: live categories browsed besides the searches (slugs, see the
+    # platform's `categories` in engagement/platforms.py; picked in the GUI)
+    "categories": [],
     # Result pages loaded per search (Facebook: of your own friend list)
     "search_scrolls": Humanized(3, 6, min=1),
 }

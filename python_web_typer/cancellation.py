@@ -22,6 +22,8 @@ __all__ = [
     "is_cancel_requested",
     "hold_actions",
     "release_actions",
+    "is_held",
+    "count_task_holds",
     "wait_if_held",
     "cancellable_sleep",
 ]
@@ -33,6 +35,8 @@ _released = threading.Event()
 _released.set()
 # Set when what holds the actions can't be solved by anyone: they stop at once
 _unsolvable: Optional[str] = None
+# Holds met by the running task (count_task_holds), None outside tasks
+_task_holds: Optional[int] = None
 # Reminder in the logs while an action stays held
 _HOLD_REMINDER_EVERY = 60
 
@@ -75,8 +79,10 @@ def hold_actions(reason: str, unsolvable: bool = False) -> None:
     them is `unsolvable` (the browser itself is blocked), they end with HoldTimeout
     right away instead of waiting for the operator.
     """
-    global _unsolvable
+    global _unsolvable, _task_holds
     if _released.is_set():
+        if _task_holds is not None:
+            _task_holds += 1
         if unsolvable:
             logger.error("Blocked: %s. Nothing to solve in the browser, the action is abandoned", reason)
         else:
@@ -94,19 +100,42 @@ def release_actions() -> None:
     _released.set()
 
 
+def count_task_holds(counting: bool) -> None:
+    """Starts (from 0) or stops counting the holds of a task, for HUMAN_CHECK_MAX_PER_TASK."""
+    global _task_holds
+    _task_holds = 0 if counting else None
+
+
+def _too_many_holds() -> Optional[str]:
+    from .config import HUMAN_CHECK_MAX_PER_TASK
+
+    if _task_holds is not None and _task_holds >= HUMAN_CHECK_MAX_PER_TASK:
+        return f"{_task_holds} CAPTCHAs / verifications in this action, the site keeps checking the browser"
+    return None
+
+
+def is_held() -> bool:
+    return not _released.is_set()
+
+
 def wait_if_held() -> float:
     """
     Blocks while actions are held. Returns the seconds spent held.
 
     Raises:
         Cancelled: stop requested meanwhile.
-        HoldTimeout: still held after config.HUMAN_CHECK_HOLD_TIMEOUT, or held by
-            something unsolvable. The hold is released, so the next action isn't
+        HoldTimeout: still held after config.HUMAN_CHECK_HOLD_TIMEOUT, held by
+            something unsolvable, or held for the HUMAN_CHECK_MAX_PER_TASK-th time
+            in the running task. The hold is released, so the next action isn't
             caught by the same check.
     """
     global _unsolvable
     if _released.is_set():
         return 0.0
+    too_many = _too_many_holds()
+    if too_many:
+        _released.set()
+        raise HoldTimeout(too_many)
     from .config import HUMAN_CHECK_HOLD_TIMEOUT  # config is heavier, only needed here
 
     start = time.monotonic()
@@ -128,7 +157,12 @@ def wait_if_held() -> float:
     return time.monotonic() - start
 
 
-def cancellable_sleep(seconds: float) -> None:
+def cancellable_sleep(seconds: float, held: bool = True) -> None:
+    """
+    Sleeps `seconds`, then waits while actions are held (unless `held` is False:
+    between two tasks, where the check may sit on a tab the next one won't use).
+    """
     if _cancel.wait(max(0.0, seconds)):
         raise Cancelled()
-    wait_if_held()
+    if held:
+        wait_if_held()
