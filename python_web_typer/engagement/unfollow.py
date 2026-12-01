@@ -23,7 +23,7 @@ from .dom import (
     wait_until_label_changes,
 )
 from .session import ActionSession
-from .store import UNFOLLOWED
+from .store import FOLLOWED, UNFOLLOWED
 
 __all__ = ["UnfollowSpec", "UnfollowSession", "normalize_keep_list", "run_unfollow"]
 
@@ -113,7 +113,7 @@ def _label(button: WebElement) -> str:
         return "?"
 
 
-def _run_in_list(session: UnfollowSession, keep: Set[str]) -> None:
+def _run_in_list(session: UnfollowSession, keep: "_Spared") -> None:
     driver, spec = session.driver, session.spec
     unfollow = spec.unfollow
     first_labels = unfollow.steps[0]
@@ -148,7 +148,7 @@ def _run_in_list(session: UnfollowSession, keep: Set[str]) -> None:
         cancellable_sleep(draw(SCROLL_PAUSE))
 
 
-def _run_on_profiles(session: UnfollowSession, keep: Set[str]) -> None:
+def _run_on_profiles(session: UnfollowSession, keep: "_Spared") -> None:
     driver, spec = session.driver, session.spec
     unfollow = spec.unfollow
 
@@ -165,7 +165,7 @@ def _run_on_profiles(session: UnfollowSession, keep: Set[str]) -> None:
         account_id = spec.account_id(url)
         if account_id and account_id not in keep:
             accounts.setdefault(account_id, url)
-    logger.info("[%s] %d accounts to unfollow (keep list excluded)", spec.name, len(accounts))
+    logger.info("[%s] %d accounts to unfollow (spared ones excluded)", spec.name, len(accounts))
 
     for account_id, url in accounts.items():
         if session.done:
@@ -183,6 +183,27 @@ def _run_on_profiles(session: UnfollowSession, keep: Set[str]) -> None:
             continue
         cancellable_sleep(draw(SCROLL_PAUSE))
         session.unfollow(button, account_id, url)
+
+
+class _Spared:
+    """
+    `account_id in spared`: never unfollowed. The keep list, and with
+    `bot_followed_only` every account the bot didn't follow itself (followed by
+    hand, or before the bot kept records).
+    """
+
+    def __init__(self, session: UnfollowSession, keep: Set[str], bot_followed_only: bool):
+        self._session, self._keep, self._bot_only = session, keep, bot_followed_only
+
+    def __contains__(self, account_id: str) -> bool:
+        if account_id in self._keep:
+            return True
+        if not self._bot_only:
+            return False
+        spared = self._session.store.status(self._session.spec.name, account_id) != FOLLOWED
+        if spared:
+            logger.debug("[%s] %s not followed by the bot, spared", self._session.spec.name, account_id)
+        return spared
 
 
 def run_unfollow(session: UnfollowSession, settings: dict, keep: Set[str]) -> None:
@@ -207,7 +228,8 @@ def run_unfollow(session: UnfollowSession, settings: dict, keep: Set[str]) -> No
         )
         return
     _open_list(session)
-    (_run_on_profiles if spec.unfollow.on_profile else _run_in_list)(session, keep)
+    spared = _Spared(session, keep, bool(settings.get("bot_followed_only")))
+    (_run_on_profiles if spec.unfollow.on_profile else _run_in_list)(session, spared)
 
 
 def _open_list(session: UnfollowSession) -> None:

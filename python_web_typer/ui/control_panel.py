@@ -276,6 +276,7 @@ FOLLOW_FIELDS = (
 )
 UNFOLLOW_FIELDS = (
     Field("keep", "Never unfollow", "lines"),
+    Field("bot_followed_only", "Only accounts the bot followed", "bool"),
     Field("max_unfollows", "Unfollows per run", "int"),
     Field("max_unfollows_per_24h", "Unfollows per 24h", "int"),
 )

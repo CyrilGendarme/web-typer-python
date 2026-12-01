@@ -173,6 +173,9 @@ AUTO_UNFOLLOW_DEFAULTS = {
     "keep": [],
     # Overrides OWN_ACCOUNTS (required for instagram, soundcloud, mixcloud)
     "own_account": "",
+    # Only unfollow accounts the bot followed itself (recorded in AUTO_FOLLOW_DB_PATH):
+    # the ones you followed by hand stay, keep list or not
+    "bot_followed_only": False,
 }
 
 AUTO_UNFOLLOW = {

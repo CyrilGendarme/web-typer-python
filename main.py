@@ -52,6 +52,7 @@ from python_web_typer.engagement import (
     like_platforms,
     own_account,
     own_posts_platforms,
+    unfollow_settings,
 )
 from python_web_typer.cancellation import (
     Cancelled,
@@ -165,7 +166,10 @@ def confirm_unfollow(platforms, dry_run: bool, assume_yes: bool) -> bool:
     """Validates the keep lists, then asks for confirmation (unfollows are hard to undo)."""
     for platform in platforms:
         keep = keep_list(platform)  # raises on an invalid entry
-        warning = "  <- EMPTY: every account will be unfollowed" if not keep else ""
+        if unfollow_settings(platform).get("bot_followed_only"):
+            warning = ", and every account the bot didn't follow itself"
+        else:
+            warning = "  <- EMPTY: every account will be unfollowed" if not keep else ""
         print(f"{platform:<12} keeping {len(keep)} account(s){warning}")
         if platform == "facebook":
             print(f"{'':<12} Facebook: this REMOVES FRIENDS")
@@ -346,6 +350,12 @@ def parse_args() -> argparse.Namespace:
     unfollow.add_argument(
         "--yes", action="store_true", help="skip the confirmation prompt"
     )
+    unfollow.add_argument(
+        "--bot-followed-only",
+        action="store_true",
+        help="only unfollow accounts the bot followed itself (this run; the setting is "
+        "AUTO_UNFOLLOW bot_followed_only)",
+    )
     for name in ("follow", "unfollow", "like", "chat", "own-posts"):
         commands.choices[name].add_argument(
             "--unattended",
@@ -426,6 +436,9 @@ def main(args: argparse.Namespace) -> None:
             raise SystemExit(f"Invalid config: {e}")
         run_own_posts(platforms, args.dry_run)
     elif args.command == "unfollow":
+        if args.bot_followed_only:  # this run only, not saved
+            for platform in args.platforms:
+                config.AUTO_UNFOLLOW.setdefault(platform, {})["bot_followed_only"] = True
         try:
             confirmed = confirm_unfollow(args.platforms, args.dry_run, args.yes)
         except ValueError as e:

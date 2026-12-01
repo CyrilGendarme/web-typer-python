@@ -98,6 +98,13 @@ class FollowedStore:
                 (platform, account_id, status, url, follower_count, _now().isoformat()),
             )
 
+    def status(self, platform: str, account_id: str) -> Optional[str]:
+        """FOLLOWED / SKIPPED / UNFOLLOWED as recorded, None for an account never handled."""
+        row = self._conn.execute(
+            "SELECT status FROM accounts WHERE platform = ? AND account_id = ?", (platform, account_id)
+        ).fetchone()
+        return row[0] if row else None
+
     def count_since(self, platform: str, status: str, since: datetime) -> int:
         return self._conn.execute(
             "SELECT COUNT(*) FROM accounts WHERE platform = ? AND status = ? AND updated_at >= ?",
