@@ -212,6 +212,7 @@ AUTO_LIKE = {
     "instagram": {"max_likes_per_24h": Humanized(15, 20)},
     "youtube": {},
     "soundcloud": {},
+    "rumble": {},
 }
 
 # ---------------------------
@@ -268,6 +269,7 @@ AUTO_OWN_POSTS = {
     "instagram": {},
     "youtube": {},
     "soundcloud": {},
+    "rumble": {},
 }
 
 # ---------------------------

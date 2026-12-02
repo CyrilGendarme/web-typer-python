@@ -22,6 +22,7 @@ __all__ = [
     "find_editable",
     "find_follow_button",
     "find_like_button",
+    "like_looks",
     "open_list_dialog",
     "find_visible",
     "has_follow_label",
@@ -107,29 +108,37 @@ const labelsOf = el => [
     el.getAttribute('aria-label'), el.getAttribute('title'), el.innerText,
     ...[...el.querySelectorAll('svg[aria-label], svg title')].map(s => s.getAttribute('aria-label') || s.textContent),
 ].map(norm);
-const isUnliked = (el, wanted) => el.hasAttribute('aria-pressed')
-    ? el.getAttribute('aria-pressed') === 'false'
-    : labelsOf(el).some(l => wanted.has(l));
+// likedCss: matches the button once liked, where nothing else tells (Rumble)
+const isUnliked = (el, wanted, likedCss) => {
+    if (likedCss && el.matches(likedCss)) return false;
+    return el.hasAttribute('aria-pressed')
+        ? el.getAttribute('aria-pressed') === 'false'
+        : labelsOf(el).some(l => wanted.has(l));
+};
 """
 
 # First visible, not-yet-liked like button at least `minSize` px large
 # (skips the small hearts of comments)
 _FIND_LIKE_BUTTON_JS = _LIKE_PRELUDE + r"""
-const [scopeCss, labels, buttonCss, minSize] = arguments;
+const [scopeCss, labels, buttonCss, minSize, likedCss] = arguments;
 const wanted = new Set(labels);
 for (const el of resolveScope(scopeCss).querySelectorAll(buttonCss || 'button, [role="button"]')) {
     if (!el.offsetParent) continue;
     const rect = el.getBoundingClientRect();
     if (Math.max(rect.width, rect.height) < minSize) continue;
-    if (isUnliked(el, wanted)) return el;
+    if (isUnliked(el, wanted, likedCss)) return el;
 }
 return null;
 """
 
 _IS_UNLIKED_JS = _LIKE_PRELUDE + r"""
-const [el, labels] = arguments;
-return el.isConnected && isUnliked(el, new Set(labels));
+const [el, labels, likedCss] = arguments;
+return el.isConnected && isUnliked(el, new Set(labels), likedCss);
 """
+
+# Looks of a like button: its classes and text (vote count). A change after the
+# click confirms the like where the label stays the same (Rumble's "Upvote")
+_LIKE_LOOKS_JS = "return arguments[0].isConnected ? arguments[0].className + '|' + arguments[0].innerText : null;"
 
 # First visible, enabled text field matching `css` (textarea, input, contenteditable)
 _FIND_EDITABLE_JS = r"""
@@ -221,19 +230,39 @@ def find_like_button(
     scope_css: Optional[str] = None,
     button_css: Optional[str] = None,
     min_size: int = 0,
+    liked_css: Optional[str] = None,
 ) -> Optional[WebElement]:
     return driver.execute_script(
-        _FIND_LIKE_BUTTON_JS, scope_css, list(labels), button_css, min_size
+        _FIND_LIKE_BUTTON_JS, scope_css, list(labels), button_css, min_size, liked_css
     )
 
 
+def like_looks(driver: WebDriver, element: WebElement) -> Optional[str]:
+    """Taken before clicking a like button, for wait_until_liked(before=...)."""
+    try:
+        return driver.execute_script(_LIKE_LOOKS_JS, element)
+    except WebDriverException:
+        return None
+
+
 def wait_until_liked(
-    driver: WebDriver, element: WebElement, labels: Sequence[str], timeout: float = 5
+    driver: WebDriver,
+    element: WebElement,
+    labels: Sequence[str],
+    timeout: float = 5,
+    liked_css: Optional[str] = None,
+    before: Optional[str] = None,
 ) -> bool:
+    """
+    True once the button reads as liked, or, given its looks `before` the click
+    (like_looks), once its classes / count changed.
+    """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
-            if not driver.execute_script(_IS_UNLIKED_JS, element, list(labels)):
+            if not driver.execute_script(_IS_UNLIKED_JS, element, list(labels), liked_css):
+                return True
+            if before is not None and driver.execute_script(_LIKE_LOOKS_JS, element) not in (before, None):
                 return True
         except StaleElementReferenceException:
             return True

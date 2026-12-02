@@ -308,6 +308,21 @@ RUMBLE = PlatformSpec(
     name="rumble",
     # Live URLs change every stream: chat_url must be set in config.AUTO_CHAT
     chat=ChatSpec(chat_url=None, input_css="#chat-message-text-input, textarea"),
+    # Video search -> video pages (v<id>-<title>.html); the upvote of the video
+    # (.rumbles-vote-pill-up), not those of the comments (.rumbles-vote-up). Its
+    # label doesn't change once voted: confirmed by its classes / count changing
+    like=LikeSpec(
+        search_url="https://rumble.com/search/video?q={query}",
+        post_url_re=r"^https://rumble\.com/(v[a-z0-9]+)-[^/?#]*\.html(?:[?#].*)?$",
+        labels=("votes positifs", "vote positif", "upvote", "like", "j'aime"),
+        button_css="button.rumbles-vote-pill-up",
+    ),
+    # Your channel's videos; the comment box posts with its "Comment" button
+    own_posts=OwnPostsSpec(
+        posts_url="https://rumble.com/{me}/videos",
+        comment_input_css="textarea.comments-create-textarea",
+        comment_submit_labels=("commentaire", "comment", "post", "publier"),
+    ),
     profile_url="https://rumble.com/{id}",
     unfollow=UnfollowSpec(
         following_url="https://rumble.com/subscriptions",

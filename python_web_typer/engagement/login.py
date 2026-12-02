@@ -248,6 +248,8 @@ LOGIN_SPECS: Dict[str, LoginSpec] = {
             fill("password", 'input[name="password"]'),
             submit(),
         ),
+        # The login form (auth.rumble.com), or the top bar's "Sign in" link on any page
+        logged_out_css='input[type="password"], a[href="/login.php"], a[href="https://rumble.com/login.php"]',
     ),
     # Modal opened from the top bar. Kasada bot protection (KP_UIDz cookie) may
     # silently ignore the submit of an automated browser: "Log in by hand" then.

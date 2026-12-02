@@ -33,7 +33,7 @@ import signal
 import sys
 import threading
 from contextlib import contextmanager
-from typing import Optional
+from typing import List, Optional
 
 from selenium.common.exceptions import WebDriverException
 
@@ -247,12 +247,14 @@ def _hold_for_human_check(driver, description: str) -> None:
     print(f"\a\n>>> {description}: solve it in the browser, the action goes on afterwards.")
 
 
-def run_login(platforms) -> None:
+def run_login(platforms) -> List[str]:
     """
     Logs in with config.CREDENTIALS, or opens the login page and waits when no
     credentials are set or the automatic login got blocked. The session is
-    saved in the browser profile.
+    saved in the browser profile. Returns the platforms whose bot protection
+    refused the automated browser (nothing to do in it: see run_login_by_hand).
     """
+    blocked: List[str] = []
     driver = get_webdriver()
     stop_observer = threading.Event()
     try:
@@ -278,13 +280,16 @@ def run_login(platforms) -> None:
                 except BadCredentials as e:
                     print(f"\n!!! {e}\n    Fix config.CREDENTIALS (GUI: Login / Password), or log in by hand now.")
                 except BotBlocked as e:
-                    print(f"\n!!! {e}\n    Retrying makes it last longer: python main.py login --by-hand {platform}")
+                    print(f"\n!!! {e}\n    Retrying in this browser makes it last longer: "
+                          "a plain window opens for it at the end")
+                    blocked.append(platform)
                     continue
             if not wait_for_enter(driver, f"Log in to {platform} in the browser, then press Enter..."):
                 raise Cancelled()
     finally:
         stop_observer.set()
         release_webdriver(driver)
+    return blocked
 
 
 def run_login_by_hand(platforms) -> None:
@@ -409,8 +414,16 @@ def main(args: argparse.Namespace) -> None:
     elif args.command == "stats":
         show_stats()
     elif args.command == "login":
-        run = run_login_by_hand if args.by_hand else run_login
-        run(args.platforms or list(PLATFORMS))
+        platforms = args.platforms or list(PLATFORMS)
+        if args.by_hand:
+            run_login_by_hand(platforms)
+        else:
+            blocked = run_login(platforms)
+            if blocked:
+                # Bot protection refuses the automated browser only: a plain window
+                # on the same profile gets through, and the session is shared
+                print(f"Blocked by bot protection: {', '.join(blocked)}. Opening plain windows to log in by hand.")
+                run_login_by_hand(blocked)
     elif args.command == "like":
         run_like(args.platforms or like_platforms(), args.dry_run)
     elif args.command == "chat":

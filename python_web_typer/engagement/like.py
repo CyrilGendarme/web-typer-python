@@ -14,7 +14,7 @@ from ..config import AUTO_LIKE_DELAY, AUTO_LIKE_POSTS_PER_TERM, AUTO_LIKE_VIEW_D
 from ..humanize import draw
 from ..task_engine_extension.tasks import scroll_to_bottom
 from ..webpage_interactions.simulate_click import simulate_click
-from .dom import collect_profile_links, find_like_button, wait_for, wait_until_liked
+from .dom import collect_profile_links, find_like_button, like_looks, wait_for, wait_until_liked
 from .session import ActionSession
 
 __all__ = ["LIKED", "LikeSpec", "LikeSession", "likes_store_key", "run_like"]
@@ -38,6 +38,8 @@ class LikeSpec:
     labels / button_css / min_button_size: identify the not-yet-liked like button
         (see dom.find_like_button).
     scope_css: post page area holding the like button.
+    liked_css: matches the like button once liked, when neither aria-pressed nor
+        its label tells (it is then also confirmed by its classes / count changing).
     """
 
     search_url: str
@@ -47,6 +49,7 @@ class LikeSpec:
     min_button_size: int = 0
     scope_css: Optional[str] = None
     results_scope_css: Optional[str] = "main"
+    liked_css: Optional[str] = None
 
     def post_id(self, url: str) -> Optional[str]:
         match = re.match(self.post_url_re, url, re.IGNORECASE)
@@ -66,10 +69,13 @@ class LikeSession(ActionSession):
         if self.dry_run:
             self.succeeded(post_id, " (like button found)")
             return True
-        if not (
-            simulate_click(self.driver, button, wait_time=5)
-            and wait_until_liked(self.driver, button, like.labels)
-        ):
+        before = like_looks(self.driver, button)
+        confirmed = simulate_click(self.driver, button, wait_time=5) and wait_until_liked(
+            self.driver, button, like.labels, liked_css=like.liked_css, before=before
+        )
+        # Tells what a liked button looks like, for LikeSpec.liked_css
+        logger.debug("[%s] Like button before: %r, after: %r", self.spec.name, before, like_looks(self.driver, button))
+        if not confirmed:
             self.failed(post_id)
             return False
 
@@ -113,7 +119,7 @@ def run_like(session: LikeSession, settings: dict) -> None:
             button = wait_for(
                 driver,
                 lambda d: find_like_button(
-                    d, like.labels, like.scope_css, like.button_css, like.min_button_size
+                    d, like.labels, like.scope_css, like.button_css, like.min_button_size, like.liked_css
                 ),
                 timeout=10,
             )

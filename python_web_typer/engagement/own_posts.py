@@ -22,6 +22,7 @@ from .dom import (
     collect_profile_links,
     find_editable,
     find_like_button,
+    like_looks,
     find_visible,
     wait_for,
     wait_until_liked,
@@ -95,15 +96,18 @@ def _like(session: OwnPostsSession) -> Optional[bool]:
     like = session.spec.like
     button = wait_for(
         session.driver,
-        lambda d: find_like_button(d, like.labels, like.scope_css, like.button_css, like.min_button_size),
+        lambda d: find_like_button(
+            d, like.labels, like.scope_css, like.button_css, like.min_button_size, like.liked_css
+        ),
         timeout=8,
     )
     if button is None:
         return None
     if session.dry_run:
         return True
+    before = like_looks(session.driver, button)
     return simulate_click(session.driver, button, wait_time=5) and wait_until_liked(
-        session.driver, button, like.labels
+        session.driver, button, like.labels, liked_css=like.liked_css, before=before
     )
 
 
