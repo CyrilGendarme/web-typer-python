@@ -49,7 +49,14 @@ import signal
 import sys
 import threading
 from contextlib import contextmanager
+from pathlib import Path
 from typing import List, Optional
+
+# Shared UI kit (qt_ui_kit) lives in the libs/tkinter-ui-kit git submodule. Make it
+# importable even when it was not pip-installed (pip install -e "libs/tkinter-ui-kit[qt]").
+_UI_KIT_DIR = Path(__file__).resolve().parent / "libs" / "tkinter-ui-kit"
+if _UI_KIT_DIR.is_dir() and str(_UI_KIT_DIR) not in sys.path:
+    sys.path.insert(0, str(_UI_KIT_DIR))
 
 from selenium.common.exceptions import WebDriverException
 

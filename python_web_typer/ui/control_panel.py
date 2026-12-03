@@ -8,15 +8,14 @@ One action runs at a time, on a worker thread, in the automation browser: it
 stays open afterwards, each platform in its own tab.
 """
 
-import html
 import logging
-import sys
 import threading
 from dataclasses import dataclass
 from typing import Callable, List, Optional
 
-from PyQt6.QtCore import QObject, Qt, QThread, pyqtSignal
-from PyQt6.QtGui import QCloseEvent, QFont, QStandardItem, QStandardItemModel
+from PyQt6 import sip
+from PyQt6.QtCore import Qt, QThread, pyqtSignal
+from PyQt6.QtGui import QCloseEvent, QStandardItem, QStandardItemModel
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -25,23 +24,34 @@ from PyQt6.QtWidgets import (
     QStyleOptionComboBox,
     QStylePainter,
     QDoubleSpinBox,
-    QFormLayout,
     QGroupBox,
-    QHBoxLayout,
     QLabel,
     QLineEdit,
     QMainWindow,
     QInputDialog,
     QMessageBox,
-    QPlainTextEdit,
     QPushButton,
-    QScrollArea,
     QSpinBox,
     QSplitter,
     QTabWidget,
-    QVBoxLayout,
     QWidget,
 )
+
+from qt_ui_kit import (
+    HeaderLabel,
+    LogView,
+    LogViewHandler,
+    ScrollableFrame,
+    TextEditor,
+    add_form_row,
+    dim_label,
+    form_layout,
+    hbox,
+    set_invalid,
+    set_variant,
+    vbox,
+)
+from qt_ui_kit.theme import SPACE_MD, SPACE_XS
 
 from .. import config
 from ..cancellation import (
@@ -102,41 +112,13 @@ from ..webpage_interactions.pick_webdriver import (
     release_webdriver,
     wait_profile_free,
 )
+from .qt_app import qt_app
 
 __all__ = ["ControlPanel", "run_gui"]
 
 logger = logging.getLogger(__name__)
 
-_LEVEL_COLORS = {
-    logging.DEBUG: "#888888",
-    logging.WARNING: "#c77700",
-    logging.ERROR: "#d32f2f",
-    logging.CRITICAL: "#d32f2f",
-}
-
-
-# ---------------------------
-# Logging -> log area (thread-safe through a Qt signal)
-# ---------------------------
-
-
-class _LogEmitter(QObject):
-    record = pyqtSignal(int, str)
-
-
-class QtLogHandler(logging.Handler):
-    def __init__(self):
-        super().__init__()
-        self.emitter = _LogEmitter()
-        self.setFormatter(
-            logging.Formatter("%(asctime)s %(levelname)-7s %(message)s", "%H:%M:%S")
-        )
-
-    def emit(self, record: logging.LogRecord) -> None:
-        try:
-            self.emitter.record.emit(record.levelno, self.format(record))
-        except RuntimeError:
-            pass  # window already destroyed
+_LOG_MAX_LINES = 5000
 
 
 # ---------------------------
@@ -151,8 +133,7 @@ class HumanizedEdit(QWidget):
 
     def __init__(self, value: Humanized, integer: bool):
         super().__init__()
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout = hbox(parent=self)
         self._boxes = []
         for label, number in (("avg", value.mean), ("max", value.max), ("min", value.min)):
             box = QSpinBox() if integer else QDoubleSpinBox()
@@ -161,8 +142,9 @@ class HumanizedEdit(QWidget):
                 box.setDecimals(2)
             box.setValue(number)
             box.valueChanged.connect(self._on_change)
-            layout.addWidget(QLabel(label))
+            layout.addWidget(dim_label(label))
             layout.addWidget(box)
+            layout.addSpacing(SPACE_MD)
             self._boxes.append(box)
         layout.addStretch()
 
@@ -170,12 +152,12 @@ class HumanizedEdit(QWidget):
         mean, maximum, minimum = (box.value() for box in self._boxes)
         valid = minimum <= mean <= maximum
         for box in self._boxes:
-            box.setStyleSheet("" if valid else "background: #ffd6d6;")
+            set_invalid(box, not valid)
         if valid:
             self.changed.emit(Humanized(mean, maximum, minimum))
 
 
-class LinesEdit(QPlainTextEdit):
+class LinesEdit(TextEditor):
     """One entry per line. Emits `changed` with the non-empty lines."""
 
     changed = pyqtSignal(object)
@@ -518,10 +500,11 @@ class ControlPanel(QMainWindow):
 
     def _build_top(self) -> QWidget:
         top = QWidget()
-        layout = QVBoxLayout(top)
+        layout = vbox(margins=SPACE_MD, parent=top)
 
-        toolbar = QHBoxLayout()
+        toolbar = hbox()
         save = QPushButton("Save settings")
+        set_variant(save, "accent")
         save.clicked.connect(self._save)
         stats = QPushButton("Show stats")
         stats.clicked.connect(self._show_stats)
@@ -534,7 +517,7 @@ class ControlPanel(QMainWindow):
         chat_all.clicked.connect(self._chat_all)
         self._action_buttons += [login_all, chat_all]
         self._stop = QPushButton("Stop")
-        self._stop.setStyleSheet("font-weight: bold;")
+        set_variant(self._stop, "danger")
         self._stop.clicked.connect(self._request_stop)
         # One switch for every action: safe by default
         self._dry_run = QCheckBox("Dry run (no clicks)")
@@ -550,7 +533,7 @@ class ControlPanel(QMainWindow):
         limit.setValue(config.ACTION_LIMIT or 0)
         limit.setToolTip("Actions per platform and run, for testing. 0: the quotas set in each tab")
         limit.valueChanged.connect(lambda value: setattr(config, "ACTION_LIMIT", value or None))
-        self._status = QLabel()
+        self._status = dim_label("")
         for widget in (save, stats, setup, login_all, chat_all, self._dry_run, limit, self._stop):
             toolbar.addWidget(widget)
         toolbar.addStretch()
@@ -565,54 +548,43 @@ class ControlPanel(QMainWindow):
 
     def _build_log_area(self) -> QWidget:
         area = QWidget()
-        layout = QVBoxLayout(area)
-        header = QHBoxLayout()
-        header.addWidget(QLabel("Logs"))
-        header.addStretch()
         level = QComboBox()
         level.addItems(["DEBUG", "INFO", "WARNING", "ERROR"])
         level.setCurrentText("INFO")
-        header.addWidget(QLabel("Level"))
-        header.addWidget(level)
         clear = QPushButton("Clear")
-        header.addWidget(clear)
-        layout.addLayout(header)
+        header = hbox(HeaderLabel("Logs"), None, QLabel("Level"), level, clear)
 
-        self._log = QPlainTextEdit()
-        self._log.setReadOnly(True)
-        self._log.setMaximumBlockCount(5000)
-        self._log.setFont(QFont("monospace"))
-        layout.addWidget(self._log)
+        # Thread-safe: records from the worker threads are queued to the GUI thread
+        self._log = LogView(max_lines=_LOG_MAX_LINES)
+        vbox(header, self._log, margins=SPACE_MD, parent=area)
         clear.clicked.connect(self._log.clear)
 
-        self._log_handler = QtLogHandler()
-        self._log_handler.setLevel(logging.INFO)
-        self._log_handler.emitter.record.connect(self._append_log)
+        self._log_handler = LogViewHandler(self._log, level=logging.INFO)
         level.currentTextChanged.connect(lambda name: self._log_handler.setLevel(name))
         logging.getLogger().addHandler(self._log_handler)
         return area
 
     def _build_platform_tab(self, spec) -> QWidget:
         name = spec.name
-        content = QWidget()
-        layout = QVBoxLayout(content)
+        scroll = ScrollableFrame(padding=SPACE_MD)
+        layout = scroll.get_layout()
 
         account = QGroupBox("Account")
-        form = QFormLayout(account)
+        form = form_layout(parent=account)
         account_edit = QLineEdit(config.OWN_ACCOUNTS.get(name, ""))
         account_edit.setPlaceholderText("@name, name or profile URL")
         account_edit.textChanged.connect(lambda text: self._set_own_account(name, text))
-        form.addRow("My account", account_edit)
+        add_form_row(form, "My account", account_edit)
         creds = credentials(name)
         login_edit = QLineEdit(creds["login"])
         login_edit.setPlaceholderText("email, phone or username used to log in")
         login_edit.textChanged.connect(lambda text: self._set_credential(name, "login", text.strip()))
-        form.addRow("Login", login_edit)
+        add_form_row(form, "Login", login_edit)
         password_edit = QLineEdit(creds["password"])
         password_edit.setEchoMode(QLineEdit.EchoMode.Password)
         password_edit.setPlaceholderText("saved in plain text in the settings file")
         password_edit.textChanged.connect(lambda text: self._set_credential(name, "password", text))
-        form.addRow("Password", password_edit)
+        add_form_row(form, "Password", password_edit)
         form.addRow(self._buttons(
             ("Log in", lambda: self._login(spec)),
             ("Log in by hand", lambda: self._login_by_hand(spec)),
@@ -660,19 +632,21 @@ class ControlPanel(QMainWindow):
                     f"My posts on {name}", lambda d, dry: auto_own_posts(d, name, dry))),
             ))
         layout.addStretch()
-
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(content)
         return scroll
 
     def _section(
         self, title, config_name, platform, current, fields, *buttons, extra: Optional[QWidget] = None
     ) -> QGroupBox:
         group = QGroupBox(title)
-        form = QFormLayout(group)
+        form = form_layout(parent=group)
         for field in fields:
-            form.addRow(field.label, self._editor(config_name, platform, field, current.get(field.key)))
+            editor = self._editor(config_name, platform, field, current.get(field.key))
+            if isinstance(editor, LinesEdit):  # multi-line box: label on its first line
+                label = QLabel(field.label)
+                label.setContentsMargins(0, SPACE_XS, 0, 0)
+                form.addRow(label, editor)
+            else:
+                add_form_row(form, field.label, editor)
         if extra is not None:
             form.addRow(extra)
         form.addRow(self._buttons(*buttons))
@@ -705,8 +679,7 @@ class ControlPanel(QMainWindow):
 
     def _buttons(self, *buttons) -> QWidget:
         row = QWidget()
-        layout = QHBoxLayout(row)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout = hbox(parent=row)
         for label, callback in buttons:
             button = QPushButton(label)
             button.clicked.connect(callback)
@@ -963,11 +936,6 @@ class ControlPanel(QMainWindow):
         self._stop.setEnabled(running)
         self._status.setText(f"Running: {title}" if running else "Idle")
 
-    def _append_log(self, level: int, text: str) -> None:
-        color = _LEVEL_COLORS.get(level)
-        escaped = html.escape(text)
-        self._log.appendHtml(f'<span style="color:{color}">{escaped}</span>' if color else escaped)
-
     # ----- closing -----
 
     def closeEvent(self, event: QCloseEvent) -> None:
@@ -989,7 +957,12 @@ class ControlPanel(QMainWindow):
 
 
 def run_gui() -> int:
-    app = QApplication.instance() or QApplication(sys.argv)
+    app = qt_app()  # themed by qt_ui_kit
     window = ControlPanel()
     window.show()
-    return app.exec()
+    code = app.exec()
+    # Destroy the window before the interpreter exits: with qt_ui_kit's app-wide event
+    # filter, PyQt keeps stale wrappers of Qt-internal objects of the combo boxes in the
+    # scrolling tabs, and its exit cleanup would then crash (segfault) on them
+    sip.delete(window)
+    return code

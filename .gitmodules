@@ -1,3 +1,6 @@
 [submodule "submodules/python_task_queue_scheduler"]
 	path = submodules/python_task_queue_scheduler
 	url = git@gitlab.com:CyrilGendarme/python-task-queue-scheduler.git
+[submodule "libs/tkinter-ui-kit"]
+	path = libs/tkinter-ui-kit
+	url = https://github.com/CyrilGendarme/tk-ui-kit-popuri.git

@@ -1,8 +1,12 @@
 import logging
-import sys
 
 from PyQt6.QtCore import pyqtSignal
-from PyQt6.QtWidgets import QApplication, QLabel, QPushButton, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QPushButton, QWidget
+
+from qt_ui_kit import set_variant, title_label, vbox
+from qt_ui_kit.theme import SPACE_LG
+
+from .qt_app import qt_app
 
 __all__ = ["CaptchaWaitWindow", "wait_for_captcha"]
 
@@ -16,20 +20,17 @@ class CaptchaWaitWindow(QWidget):
         super().__init__()
         self.setWindowTitle("Captcha spotted")
         self.setGeometry(100, 100, 300, 150)
-        layout = QVBoxLayout()
 
-        self.label = QLabel("Is the CAPTCHA solved?", self)
-        layout.addWidget(self.label)
+        self.label = title_label("Is the CAPTCHA solved?", self)
 
         self.button_yes = QPushButton("Yes", self)
+        set_variant(self.button_yes, "success")
         self.button_yes.clicked.connect(self.on_yes_clicked)
-        layout.addWidget(self.button_yes)
 
         self.button_no = QPushButton("No", self)
         self.button_no.clicked.connect(self.on_no_clicked)
-        layout.addWidget(self.button_no)
 
-        self.setLayout(layout)
+        vbox(self.label, self.button_yes, self.button_no, margins=SPACE_LG, parent=self)
 
     def on_yes_clicked(self):
         self.captcha_result_signal.emit(True)
@@ -49,8 +50,8 @@ def wait_for_captcha() -> bool:
         (including when the window is closed without answering).
     """
 
-    # Reuse the existing QApplication: creating a second one crashes Qt
-    app = QApplication.instance() or QApplication(sys.argv)
+    # Reuses the existing QApplication (creating a second one crashes Qt), themed only once
+    app = qt_app()
 
     result = False
 
