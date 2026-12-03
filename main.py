@@ -19,6 +19,7 @@ Usage:
     python main.py chat [platform ...]     timed messages in your own live chats
     python main.py own-posts [platform ...]
                                            like / comment your own latest posts
+    python main.py setup [platform ...]    what each action still needs (settings), no browser
     python main.py stats                   what was recorded per platform and action
     python main.py gui                     control panel (settings, actions, logs)
     python main.py demo                    Google search demo
@@ -482,6 +483,8 @@ def parse_args() -> argparse.Namespace:
             help="after each real action, leave the page as it is for SECONDS and log where it ended up",
         )
     commands.add_parser("stats")
+    setup = commands.add_parser("setup", help="what each action still needs, per platform (no browser)")
+    setup.add_argument("platforms", nargs="*", metavar="platform", help=", ".join(PLATFORMS))
     status = commands.add_parser("status", help="login state per platform, and what was recorded")
     status.add_argument("platforms", nargs="*", metavar="platform", help=", ".join(PLATFORMS))
     commands.add_parser("demo")
@@ -519,6 +522,10 @@ def main(args: argparse.Namespace) -> None:
         raise SystemExit(run_gui())
     elif args.command == "demo":
         run_demo()
+    elif args.command == "setup":
+        from python_web_typer.engagement.setup_check import check_setup, format_setup
+
+        print(format_setup(check_setup(args.platforms or None)))
     elif args.command == "status":
         show_status(args.platforms or list(PLATFORMS))
     elif args.command == "stats":

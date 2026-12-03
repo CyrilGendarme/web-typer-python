@@ -525,6 +525,9 @@ class ControlPanel(QMainWindow):
         save.clicked.connect(self._save)
         stats = QPushButton("Show stats")
         stats.clicked.connect(self._show_stats)
+        setup = QPushButton("Check setup")
+        setup.setToolTip("What each action still needs, per platform (settings only, no browser)")
+        setup.clicked.connect(self._show_setup)
         login_all = QPushButton("Log in to all configured")
         login_all.clicked.connect(self._login_all)
         chat_all = QPushButton("Chat on all configured")
@@ -548,7 +551,7 @@ class ControlPanel(QMainWindow):
         limit.setToolTip("Actions per platform and run, for testing. 0: the quotas set in each tab")
         limit.valueChanged.connect(lambda value: setattr(config, "ACTION_LIMIT", value or None))
         self._status = QLabel()
-        for widget in (save, stats, login_all, chat_all, self._dry_run, limit, self._stop):
+        for widget in (save, stats, setup, login_all, chat_all, self._dry_run, limit, self._stop):
             toolbar.addWidget(widget)
         toolbar.addStretch()
         toolbar.addWidget(self._status)
@@ -731,6 +734,17 @@ class ControlPanel(QMainWindow):
         self._dirty = False
         logger.info("Settings saved to %s", config.USER_SETTINGS_PATH)
         return True
+
+    def _show_setup(self) -> None:
+        """Settings as edited now (saved or not): what each action still needs."""
+        from ..engagement.setup_check import check_setup, format_setup
+
+        box = QMessageBox(self)
+        box.setWindowTitle("Setup")
+        box.setText("ok: ready   !: to check   --: missing")
+        box.setDetailedText(format_setup(check_setup()))
+        box.setInformativeText(format_setup(check_setup()).splitlines()[-1])
+        box.exec()
 
     def _show_stats(self) -> None:
         with FollowedStore(config.AUTO_FOLLOW_DB_PATH) as store:

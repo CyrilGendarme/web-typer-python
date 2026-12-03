@@ -104,6 +104,9 @@ class PlatformSpec:
     # first element matching it is searched, never the whole page: sidebars carry
     # follow buttons of other accounts)
     follow_button_css: Optional[str] = None
+    # Check the follow button again 2s after it switched: the site may undo a follow
+    # it refuses (SoundCloud does when its bot protection steps in)
+    recheck_follow: bool = False
     # Listing mode: (driver, spec, settings) -> URLs of pages listing accounts
     listing_pages: Optional[Callable[..., Iterator[str]]] = None
     listing_scope_css: Optional[str] = None
@@ -197,8 +200,10 @@ class FollowSession(ActionSession):
             return False
         # Pages switch the button at once, then undo it if the site refuses the follow
         # (SoundCloud, blocked by its bot protection right after): still switched?
-        cancellable_sleep(2)
-        if has_follow_label(self.driver, button, labels):
+        # Only where asked: some followed buttons keep a hidden "Follow" text (Rumble)
+        if self.spec.recheck_follow:
+            cancellable_sleep(2)
+        if self.spec.recheck_follow and has_follow_label(self.driver, button, labels):
             logger.warning("[%s] Follow of %s undone by the site (refused, or blocked)", self.spec.name, account_id)
             self.failed(account_id)
             return False

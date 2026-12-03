@@ -1,3 +1,6 @@
 __pycache__
 **/test*.py
 *.egg-info/
+# The offline test suite (python -m pytest tests) is part of the repo
+!tests/
+!tests/test_*.py

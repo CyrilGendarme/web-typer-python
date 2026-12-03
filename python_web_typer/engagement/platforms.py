@@ -257,6 +257,8 @@ SOUNDCLOUD = PlatformSpec(
     results_scope_css="main, #content",
     profile_header_css=".profileHeader, .infoStats",
     follow_button_css=".userInfoBar__buttons",
+    # Seen undoing a follow once its bot protection blocked the browser (2026-12)
+    recheck_follow=True,
 )
 
 MIXCLOUD = PlatformSpec(
