@@ -434,6 +434,9 @@ def _try_solve(driver: WebDriver) -> Tuple[bool, str]:
         return False, "challenge-after-click"
     except Exception as e:  # whatever fails, the CAPTCHA stays held for the operator
         logger.warning("Couldn't solve the CAPTCHA automatically: %s", str(e).splitlines()[0] if str(e) else type(e).__name__)
+        # The second session may be the broken part (its driver died: "Max retries
+        # exceeded"): a fresh one is opened next time instead of failing again
+        close_helper(driver)
         return False, "error"
 
 

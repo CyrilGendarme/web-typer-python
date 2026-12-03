@@ -28,13 +28,17 @@ from .dom import (
     collect_profile_links,
     find_follow_button,
     find_follow_buttons_with_profiles,
+    has_follow_label,
     open_list_dialog,
     read_text,
+    sent_to_login,
     scroll_scope,
     wait_for,
     wait_until_label_changes,
 )
 from .chat import ChatSpec
+from .comment_likes import CommentLikeSpec
+from .review_comments import CommentReplySpec
 from .like import LikeSpec
 from .own_posts import OwnPostsSpec
 from .session import ActionSession
@@ -110,6 +114,10 @@ class PlatformSpec:
     unfollow: Optional[UnfollowSpec] = None
     # How to find and like posts (like.LikeSpec)
     like: Optional[LikeSpec] = None
+    # How to like comments under those posts (comment_likes.CommentLikeSpec)
+    comment_like: Optional["CommentLikeSpec"] = None
+    # How to reply to a comment of a post, reviewed (review_comments.CommentReplySpec)
+    comment_reply: Optional["CommentReplySpec"] = None
     # Where your own live chat is (chat.ChatSpec)
     chat: Optional[ChatSpec] = None
     # Where your own posts are and how to comment them (own_posts.OwnPostsSpec)
@@ -187,6 +195,13 @@ class FollowSession(ActionSession):
         ):
             self.failed(account_id)
             return False
+        # Pages switch the button at once, then undo it if the site refuses the follow
+        # (SoundCloud, blocked by its bot protection right after): still switched?
+        cancellable_sleep(2)
+        if has_follow_label(self.driver, button, labels):
+            logger.warning("[%s] Follow of %s undone by the site (refused, or blocked)", self.spec.name, account_id)
+            self.failed(account_id)
+            return False
 
         self.store.mark(self.spec.name, account_id, FOLLOWED, url, follower_count)
         self.succeeded(account_id, details)
@@ -229,6 +244,10 @@ def run_search(session: FollowSession, settings: dict) -> None:
         if session.done:
             return
         driver.get(source_url)
+        if sent_to_login(driver.current_url):
+            # X sends logged-out searches to its login page: nothing to find there
+            logger.error("[%s] Search sent to the login page (%s): log in first", spec.name, driver.current_url)
+            return
         if not wait_for(driver, profiles, timeout=15):
             logger.info("[%s] No results for %r", spec.name, term)
             continue

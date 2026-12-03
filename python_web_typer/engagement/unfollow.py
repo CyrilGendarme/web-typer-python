@@ -16,6 +16,7 @@ from ..webpage_interactions.simulate_click import simulate_click
 from .dom import (
     collect_profile_links,
     find_follow_button,
+    find_visible,
     open_list_dialog,
     find_follow_buttons_with_profiles,
     scroll_scope,
@@ -48,6 +49,10 @@ class UnfollowSpec:
     # Text of the link clicked when scope_css isn't on the page once loaded (a list
     # opening in a dialog); a JS regex, matched case-insensitively
     open_list_re: Optional[str] = None
+    # The account's own button found by CSS instead of steps[0]'s labels, for a
+    # button whose label isn't fixed (Rumble's notification bell, whose menu holds
+    # "Unfollow"). The unfollow is then confirmed once nothing matches it any more.
+    button_css: Optional[str] = None
 
 
 def normalize_keep_list(spec, entries: Iterable[str]) -> Set[str]:
@@ -88,6 +93,10 @@ class UnfollowSession(ActionSession):
             ):
                 return False
             previous = button
+        unfollow = self.spec.unfollow
+        if unfollow.button_css:
+            # Done once the followed state (the bell) is gone from the page
+            return bool(wait_for(self.driver, lambda d: find_visible(d, unfollow.button_css) is None, timeout=8))
         # Done once the account's button no longer reads "Following"
         return wait_until_label_changes(self.driver, first_button, steps[0])
 
@@ -174,7 +183,11 @@ def _run_on_profiles(session: UnfollowSession, keep: "_Spared") -> None:
         driver.get(url)
         button = wait_for(
             driver,
-            lambda d: find_follow_button(d, unfollow.steps[0], spec.button_scope),
+            lambda d: (
+                find_visible(d, unfollow.button_css)
+                if unfollow.button_css
+                else find_follow_button(d, unfollow.steps[0], spec.button_scope)
+            ),
             timeout=8,
         )
         if button is None:

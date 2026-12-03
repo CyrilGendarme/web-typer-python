@@ -16,6 +16,10 @@ from typing import Dict, List, Optional, Set
 from selenium.webdriver.remote.webdriver import WebDriver
 
 from ..config import (
+    AUTO_REVIEW_COMMENT_DEFAULTS,
+    AUTO_REVIEW_COMMENT,
+    AUTO_COMMENT_LIKE_DEFAULTS,
+    AUTO_COMMENT_LIKE,
     AUTO_CHAT,
     AUTO_CHAT_DEFAULTS,
     AUTO_FOLLOW,
@@ -41,6 +45,8 @@ from .login import (
     login_platforms,
     site_session,
 )
+from .review_comments import COMMENTED, ReviewCommentSession, ReviewItem, StopReview, review_comments_store_key, run_review_comments
+from .comment_likes import COMMENT_LIKED, CommentLikeSession, comment_likes_store_key, run_comment_likes
 from .like import LIKED, LikeSession, likes_store_key, run_like
 from .own_posts import OwnPostsSession, run_own_posts
 from .session import limited
@@ -66,6 +72,14 @@ __all__ = [
     "like_settings",
     "like_platforms",
     "auto_like",
+    "comment_like_settings",
+    "comment_like_platforms",
+    "auto_like_comments",
+    "review_comment_settings",
+    "review_comment_platforms",
+    "auto_review_comments",
+    "ReviewItem",
+    "StopReview",
     "chat_settings",
     "chat_platforms",
     "check_chat_settings",
@@ -295,6 +309,104 @@ def auto_like(
     finally:
         if own_store:
             store.close()
+
+
+def comment_like_settings(platform: str) -> Dict:
+    return {**AUTO_COMMENT_LIKE_DEFAULTS, **AUTO_COMMENT_LIKE.get(platform, {})}
+
+
+def comment_like_platforms() -> List[str]:
+    return [name for name, spec in PLATFORMS.items() if spec.comment_like and name in AUTO_COMMENT_LIKE]
+
+
+def auto_like_comments(
+    driver: WebDriver, platform: str, dry_run: bool = False, store: Optional[FollowedStore] = None
+) -> int:
+    """
+    Likes up to `max_likes` comments (config.AUTO_COMMENT_LIKE) under the posts found
+    with its search terms, a few per post, within `max_likes_per_24h`; never your
+    own comments. With `dry_run`, finds the buttons but clicks and records nothing.
+    """
+    spec = PLATFORMS[platform]
+    if spec.comment_like is None or spec.like is None:
+        raise ValueError(f"Liking comments isn't supported on {platform}")
+    settings = comment_like_settings(platform)
+    own_store = store is None
+    store = store or FollowedStore(AUTO_FOLLOW_DB_PATH)
+
+    try:
+        quota = _quota(
+            store,
+            comment_likes_store_key(platform),
+            COMMENT_LIKED,
+            settings["max_likes"],
+            settings["max_likes_per_24h"],
+        )
+        if quota <= 0:
+            logger.info("[%s] 24h comment like cap reached, skipping", platform)
+            return 0
+
+        logger.info("[%s] %sLiking up to %d comments", platform, _dry(dry_run), quota)
+        spec.open_tab(driver)
+        if not _logged_in(driver, platform, dry_run):
+            return 0
+        session = CommentLikeSession(driver, _for_run(store, dry_run), spec, quota, dry_run=dry_run)
+        me = spec.resolve_account(OWN_ACCOUNTS.get(platform) or "") if OWN_ACCOUNTS.get(platform) else None
+        run_comment_likes(session, settings, me)
+        logger.info("[%s] %sDone: %d comments liked", platform, _dry(dry_run), session.count)
+        return session.count
+    finally:
+        if own_store:
+            store.close()
+
+
+def review_comment_settings(platform: str) -> Dict:
+    return {**AUTO_REVIEW_COMMENT_DEFAULTS, **AUTO_REVIEW_COMMENT.get(platform, {})}
+
+
+def review_comment_platforms() -> List[str]:
+    return [
+        name for name, spec in PLATFORMS.items() if spec.like and spec.own_posts and name in AUTO_REVIEW_COMMENT
+    ]
+
+
+def auto_review_comments(driver: WebDriver, platform: str, approve, dry_run: bool = False) -> int:
+    """
+    Offers comments on posts found with the search terms of config.AUTO_REVIEW_COMMENT,
+    each posted only once `approve(ReviewItem)` returned its text (None: skipped).
+    Up to `max_comments` per run, within `max_comments_per_24h`. With `dry_run`,
+    asks the same but posts nothing.
+    """
+    spec = PLATFORMS[platform]
+    if spec.like is None or spec.own_posts is None:
+        raise ValueError(f"Reviewed comments aren't supported on {platform}")
+    if getattr(approve, "stopped", False):  # the operator ended the review on a platform before
+        logger.info("[%s] Review stopped by the operator, skipping", platform)
+        return 0
+    settings = review_comment_settings(platform)
+    store = FollowedStore(AUTO_FOLLOW_DB_PATH)
+    try:
+        quota = _quota(
+            store,
+            review_comments_store_key(platform),
+            COMMENTED,
+            settings["max_comments"],
+            settings["max_comments_per_24h"],
+        )
+        if quota <= 0:
+            logger.info("[%s] 24h comment cap reached, skipping", platform)
+            return 0
+        logger.info("[%s] %sReviewing up to %d comments", platform, _dry(dry_run), quota)
+        spec.open_tab(driver)
+        if not _logged_in(driver, platform, dry_run):
+            return 0
+        session = ReviewCommentSession(driver, _for_run(store, dry_run), spec, quota, dry_run=dry_run)
+        me = spec.resolve_account(OWN_ACCOUNTS.get(platform) or "") if OWN_ACCOUNTS.get(platform) else None
+        run_review_comments(session, settings, approve, me)
+        logger.info("[%s] %sDone: %d comments posted", platform, _dry(dry_run), session.count)
+        return session.count
+    finally:
+        store.close()
 
 
 def chat_settings(platform: str) -> Dict:

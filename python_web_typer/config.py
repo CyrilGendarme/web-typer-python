@@ -91,13 +91,15 @@ OWN_ACCOUNTS = {
     "rumble": "",
     "kick": "",
     "twitch": "",
+    "tiktok": "",  # "@handle"
+    "x": "",  # "@handle"
 }
 
 # Login per platform, used by "login" (python main.py login, GUI "Log in").
 # Edited in the GUI; saved in plain text in USER_SETTINGS_PATH.
 CREDENTIALS = {
     name: {"login": "", "password": ""}
-    for name in ("facebook", "instagram", "soundcloud", "mixcloud", "youtube", "rumble", "kick", "twitch")
+    for name in ("facebook", "instagram", "soundcloud", "mixcloud", "youtube", "rumble", "kick", "twitch", "tiktok", "x")
 }
 # Seconds waited for the session after submitting the credentials
 LOGIN_VERIFICATION_TIMEOUT = 60
@@ -156,6 +158,8 @@ AUTO_FOLLOW = {
     "rumble": {"max_followers": Humanized(1000, 1500)},
     "kick": {"max_followers": Humanized(1000, 1500)},
     "twitch": {"max_followers": Humanized(1000, 1500)},
+    "tiktok": {"max_followers": Humanized(1000, 1500)},
+    "x": {"max_followers": Humanized(1000, 1500)},
 }
 
 # ---------------------------
@@ -188,6 +192,8 @@ AUTO_UNFOLLOW = {
     "rumble": {},
     "kick": {},
     "twitch": {},
+    "tiktok": {},
+    "x": {},
 }
 
 # ---------------------------
@@ -206,6 +212,41 @@ AUTO_LIKE_DEFAULTS = {
     "max_likes_per_24h": Humanized(20, 30),  # cap over a rolling 24h window
     "search_terms": AUTO_FOLLOW_SEARCH_TERMS,  # Instagram: used as hashtags
     "search_scrolls": Humanized(2, 4, min=1),  # result pages loaded per search
+    "shorts": False,  # YouTube: Shorts instead of videos
+}
+
+# Comments liked under the videos found by AUTO_LIKE's searches (YouTube)
+AUTO_COMMENT_LIKE_DEFAULTS = {
+    "max_likes": Humanized(3, 5, min=1),  # comments to like per run
+    "max_likes_per_24h": Humanized(12, 15),  # cap over a rolling 24h window
+    "comments_per_post": Humanized(1, 2, min=1),  # comments liked under one video
+    "search_terms": AUTO_FOLLOW_SEARCH_TERMS,
+    "shorts": False,  # YouTube: under Shorts instead of videos
+}
+
+AUTO_COMMENT_LIKE = {
+    "youtube": {},
+}
+
+# Comments on other people's posts, each reviewed before posting (review-comments):
+# drafts offered to the operator, who posts them as they are, rewrites or skips
+AUTO_REVIEW_COMMENT_MESSAGES = [
+    "Great selection, thanks for sharing!",
+    "Love the vibe on this one",
+    "Nice mix, the transitions are smooth",
+]
+AUTO_REVIEW_COMMENT_DEFAULTS = {
+    "max_comments": Humanized(3, 5, min=1),  # comments posted per run
+    "max_comments_per_24h": Humanized(8, 12),  # cap over a rolling 24h window
+    "search_terms": AUTO_FOLLOW_SEARCH_TERMS,
+    "messages": AUTO_REVIEW_COMMENT_MESSAGES,
+    "shorts": False,  # YouTube: Shorts instead of videos
+    "replies": False,  # Instagram: reply to one comment of each post instead
+}
+AUTO_REVIEW_COMMENT = {
+    "youtube": {},
+    "soundcloud": {},
+    "instagram": {},
 }
 
 AUTO_LIKE = {
@@ -213,6 +254,8 @@ AUTO_LIKE = {
     "youtube": {},
     "soundcloud": {},
     "rumble": {},
+    "tiktok": {},
+    "x": {},
 }
 
 # ---------------------------
@@ -241,6 +284,7 @@ AUTO_CHAT = {
     "rumble": {},  # chat_url required: the URL of the live (it changes every stream)
     "twitch": {},
     "kick": {},
+    "tiktok": {},  # your LIVE, from your "@handle"
 }
 
 # ---------------------------
@@ -270,6 +314,8 @@ AUTO_OWN_POSTS = {
     "youtube": {},
     "soundcloud": {},
     "rumble": {},
+    "tiktok": {},
+    "x": {},
 }
 
 # ---------------------------

@@ -13,6 +13,8 @@ from ..task_engine_extension.tasks import scroll_to_bottom
 from .dom import collect_profile_links, wait_for
 from .engine import FOLLOW_LABELS, PlatformSpec
 from .chat import ChatSpec, youtube_live_chat_url
+from .comment_likes import CommentLikeSpec
+from .review_comments import CommentReplySpec
 from .like import LikeSpec
 from .own_posts import OwnPostsSpec
 from .unfollow import UnfollowSpec
@@ -25,7 +27,7 @@ logger = logging.getLogger(__name__)
 _END = r"/?(?:[?&#].*)?$"
 
 # Like button labels (normalised, see dom.py)
-_LIKE_LABELS = ("like", "j'aime", "vind ik leuk", "gefällt mir", "me gusta")
+_LIKE_LABELS = ("like", "j'aime", "aimer", "vind ik leuk", "gefällt mir", "me gusta")
 
 # Comment submit button labels (normalised, see dom.py)
 _COMMENT_SUBMIT_LABELS = ("comment", "ajouter un commentaire", "commenter", "reageren", "kommentieren")
@@ -159,6 +161,13 @@ INSTAGRAM = PlatformSpec(
         posts_url="https://www.instagram.com/{me}/",
         comment_input_css="form textarea, textarea[aria-label]",
     ),
+    # Each comment links to /p/<post>/c/<id>/ and has its "Reply" button, which
+    # prefills "@author " in the post's comment field (checked logged in, 2026-12)
+    comment_reply=CommentReplySpec(
+        comment_link_css='a[href*="/c/"]',
+        id_re=r"/c/(\d+)/?$",
+        reply_labels=("répondre", "reply", "antworten", "beantwoorden"),
+    ),
     # Hashtag pages -> posts / reels; big heart only (comments have small ones)
     like=LikeSpec(
         search_url="https://www.instagram.com/explore/tags/{tag}/",
@@ -202,7 +211,12 @@ SOUNDCLOUD = PlatformSpec(
     own_posts=OwnPostsSpec(
         posts_url="https://soundcloud.com/{me}/tracks",
         posts_scope_css="main, #content",
-        comment_input_css="input.commentForm__input, .commentForm input, .commentForm textarea",
+        # The /n/ track page (see LikeSpec.post_page_url), then the old layout
+        comment_input_css=(
+            'input[aria-label="Ajouter un commentaire sur ce titre"], input[aria-label="Add a comment on this track"], '
+            'input[placeholder="Saisir un commentaire"], input[placeholder="Write a comment"], '
+            "input.commentForm__input, .commentForm input, .commentForm textarea"
+        ),
         is_own_post=_soundcloud_own_track,
     ),
     # Track search -> track pages (user/track, not user/sets, user/likes...)
@@ -218,9 +232,12 @@ SOUNDCLOUD = PlatformSpec(
             r"[a-z0-9_-]+)" + _END
         ),
         labels=_LIKE_LABELS,
-        button_css="button.sc-button-like",
-        scope_css=".listenEngagement, .l-listen-engagement",
+        # The track's own "Like" (outlined icon button of the /n/ page), never the
+        # player bar's (.playbackSoundBadge__like: it likes whatever track plays)
+        button_css='button[variant="outlined"]',
         results_scope_css="main, #content",
+        # Logged in, the track page is an iframe of /n/<user>/<track>: opened directly
+        post_page_url="https://soundcloud.com/n/{id}",
     ),
     profile_url="https://soundcloud.com/{id}",
     unfollow=UnfollowSpec(
@@ -281,10 +298,26 @@ YOUTUBE = PlatformSpec(
     # Video search -> watch pages; the like button exposes aria-pressed
     like=LikeSpec(
         search_url="https://www.youtube.com/results?search_query={query}&sp=EgIQAQ%253D%253D",
-        post_url_re=r"^https://www\.youtube\.com/watch\?v=([a-z0-9_-]{11})(?:[&#].*)?$",
+        # Videos and Shorts; a Short opens as a watch page too, with the same like
+        # button and comment box (its own player hides comments in a side panel)
+        post_url_re=r"^https://www\.youtube\.com/(?:watch\?v=|shorts/)([a-z0-9_-]{11})(?:[?&#].*)?$",
+        post_page_url="https://www.youtube.com/watch?v={id}",
+        # The "Video" filter leaves Shorts out: an unfiltered search for "<term> #shorts"
+        shorts_search_url="https://www.youtube.com/results?search_query={query}+%23shorts",
         button_css="like-button-view-model button, #segmented-like-button button",
         scope_css="ytd-watch-metadata, #above-the-fold",
         results_scope_css="ytd-search",
+    ),
+    # Comments under the videos of the like search: the thread's own comment
+    # (#comment, replies come after it), its like button (aria-pressed, labelled
+    # "888 others like this comment"), its id in the "lc" parameter of its link
+    comment_like=CommentLikeSpec(
+        thread_css="ytd-comment-thread-renderer",
+        comment_css="#comment",
+        like_css='#like-button button[aria-pressed], button[aria-pressed]',
+        id_link_css='a[href*="lc="]',
+        id_param="lc",
+        author_css="#author-text",
     ),
     profile_url="https://www.youtube.com/{id}",
     # Subscriptions manager: "Subscribed" -> menu "Unsubscribe" -> dialog "Unsubscribe"
@@ -316,6 +349,8 @@ RUMBLE = PlatformSpec(
         post_url_re=r"^https://rumble\.com/(v[a-z0-9]+)-[^/?#]*\.html(?:[?#].*)?$",
         labels=("votes positifs", "vote positif", "upvote", "like", "j'aime"),
         button_css="button.rumbles-vote-pill-up",
+        # Seen on a real vote (2026-12): the pill gets "active", the label stays
+        liked_css="button.rumbles-vote-pill-up.active",
     ),
     # Your channel's videos; the comment box posts with its "Comment" button
     own_posts=OwnPostsSpec(
@@ -326,7 +361,10 @@ RUMBLE = PlatformSpec(
     profile_url="https://rumble.com/{id}",
     unfollow=UnfollowSpec(
         following_url="https://rumble.com/subscriptions",
-        steps=(_FOLLOWING_LABELS + ("subscribed",),),
+        # A followed channel shows a notification bell whose menu holds "Unfollow";
+        # once unfollowed the bell gives way to "Follow" (checked for real, 2026-12)
+        steps=(_FOLLOWING_LABELS + ("subscribed",), _UNFOLLOW_LABELS),
+        button_css='.followed-channel [data-js-popout="popout-trigger"]',
         scope_css="main",
         on_profile=True,
     ),
@@ -431,7 +469,98 @@ TWITCH = PlatformSpec(
 )
 
 
+# TikTok. Checked logged out (2026-12): user search, profile counts and follow
+# button. Video pages, comments, the following list and LIVE chat only show logged
+# in: their hooks (data-e2e) are TikTok's usual ones, to confirm with a first run.
+TIKTOK = PlatformSpec(
+    name="tiktok",
+    chat=ChatSpec(
+        chat_url="https://www.tiktok.com/@{channel}/live",
+        input_css='[data-e2e="comment-input"] [contenteditable="true"], div[contenteditable="true"]',
+    ),
+    like=LikeSpec(
+        search_url="https://www.tiktok.com/search/video?q={query}",
+        post_url_re=r"^https://www\.tiktok\.com/@[a-z0-9._]+/video/(\d+)" + _END,
+        # The like button holds the heart icon and exposes aria-pressed
+        button_css='button:has([data-e2e="browse-like-icon"]), button:has([data-e2e="like-icon"])',
+        results_scope_css=None,
+    ),
+    own_posts=OwnPostsSpec(
+        posts_url="https://www.tiktok.com/@{me}",
+        posts_scope_css='[data-e2e="user-post-item-list"], main',
+        comment_input_css='[data-e2e="comment-input"] [contenteditable="true"], [data-e2e="comment-input"] div[contenteditable]',
+        comment_submit_labels=("post", "publier", "envoyer", "posten", "senden"),
+    ),
+    profile_url="https://www.tiktok.com/@{id}",
+    # The profile's "Following" count opens the list in a dialog; its "Following"
+    # buttons unfollow at once
+    unfollow=UnfollowSpec(
+        following_url="https://www.tiktok.com/@{me}",
+        steps=(_FOLLOWING_LABELS + ("friends", "ami(e)s", "amis"),),
+        scope_css='[role="dialog"]',
+        open_list_re=r"^[\d.,\s  ]*[km]?\s*(?:following|suivis?|abonnements?|gevolgd|folge ich)$",
+    ),
+    login_url="https://www.tiktok.com/login/phone-or-email/email",
+    search_url="https://www.tiktok.com/search/user?q={query}",
+    profile_url_re=r"^https://www\.tiktok\.com/@([a-z0-9._]+)" + _END,
+    # Search cards show "71.7K Followers": profiles over the limit aren't opened
+    results_scope_css='[data-e2e="search-user-results"], main',
+    # "1.6M" in followers-count, "Followers" next to it
+    profile_header_css='[data-e2e="followers-count"], [data-e2e="followers"]',
+    # The profile's own button comes first; "Suggested accounts" below have the same hook
+    follow_button_css='[data-e2e="user-page"]',
+)
+
+
+def _x_own_post(post_id: str, me: str) -> bool:
+    """Post ids are "user/status/id": reposts of others' posts are left alone."""
+    return post_id.split("/", 1)[0].lower() == me.lower()
+
+
+# X. Logged out only profiles show (search and lists ask to log in): the hooks
+# (data-testid) are X's usual ones, to confirm with a first logged-in run.
+X = PlatformSpec(
+    name="x",
+    # Search -> posts; "like" turns into "unlike" once liked (its label holds the count)
+    like=LikeSpec(
+        search_url="https://x.com/search?q={query}&f=live",
+        post_url_re=r"^https://x\.com/([a-z0-9_]{1,15}/status/\d+)" + _END,
+        button_css='[data-testid="like"]',
+        liked_css='[data-testid="unlike"]',
+        scope_css='[data-testid="primaryColumn"] article',
+        results_scope_css='[data-testid="primaryColumn"]',
+    ),
+    # Your posts; the reply box under the post
+    own_posts=OwnPostsSpec(
+        posts_url="https://x.com/{me}",
+        posts_scope_css='[data-testid="primaryColumn"]',
+        comment_input_css='[data-testid="tweetTextarea_0"]',
+        comment_submit_labels=("reply", "répondre", "post", "poster", "antwoorden", "antworten"),
+        is_own_post=_x_own_post,
+    ),
+    profile_url="https://x.com/{id}",
+    # Following list: "Following" -> confirmation sheet "Unfollow"
+    unfollow=UnfollowSpec(
+        following_url="https://x.com/{me}/following",
+        steps=(_FOLLOWING_LABELS + ("abonnement",), _UNFOLLOW_LABELS),
+        scope_css='[data-testid="primaryColumn"]',
+    ),
+    login_url="https://x.com/i/flow/login",
+    search_url="https://x.com/search?q={query}&f=user",
+    profile_url_re=r"^https://x\.com/([a-z0-9_]{1,15})" + _END,
+    reserved_ids=frozenset(
+        "home explore search notifications messages settings compose i login logout signup "
+        "tos privacy jobs about premium verified-choose communities lists bookmarks".split()
+    ),
+    results_scope_css='[data-testid="primaryColumn"]',
+    # The header says "60 Abonnements | 259,6 k Abonnés": only the followers link counts
+    profile_header_css='a[href$="/verified_followers"], a[href$="/followers"]',
+    # The profile's button comes first in the main column ("Who to follow" is aside)
+    follow_button_css='[data-testid="primaryColumn"]',
+)
+
+
 PLATFORMS: Dict[str, PlatformSpec] = {
     spec.name: spec
-    for spec in (FACEBOOK, INSTAGRAM, SOUNDCLOUD, MIXCLOUD, YOUTUBE, RUMBLE, KICK, TWITCH)
+    for spec in (FACEBOOK, INSTAGRAM, SOUNDCLOUD, MIXCLOUD, YOUTUBE, RUMBLE, KICK, TWITCH, TIKTOK, X)
 }

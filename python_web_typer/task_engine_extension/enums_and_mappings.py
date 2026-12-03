@@ -4,6 +4,8 @@ from ..engagement import (
     auto_chat,
     auto_follow,
     auto_like,
+    auto_like_comments,
+    auto_review_comments,
     auto_own_posts,
     auto_unfollow,
 )
@@ -52,6 +54,8 @@ class CommonTasks(Enum):
     AUTO_LIKE = auto()  # args: driver, platform name
     AUTO_CHAT = auto()  # args: driver, list of platform names (run side by side)
     AUTO_OWN_POSTS = auto()  # args: driver, platform name
+    AUTO_LIKE_COMMENTS = auto()  # args: driver, platform name
+    AUTO_REVIEW_COMMENTS = auto()  # args: driver, platform name, approve, dry_run
     NO_OP = auto()  # Represents no operation
 
 
@@ -84,6 +88,8 @@ common_func_map = {
     CommonTasks.AUTO_LIKE: auto_like,
     CommonTasks.AUTO_CHAT: auto_chat,
     CommonTasks.AUTO_OWN_POSTS: auto_own_posts,
+    CommonTasks.AUTO_LIKE_COMMENTS: auto_like_comments,
+    CommonTasks.AUTO_REVIEW_COMMENTS: auto_review_comments,
     # A callable (not None) so the queue can execute and dequeue it
     CommonTasks.NO_OP: _no_op,
 }

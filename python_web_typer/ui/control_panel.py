@@ -31,6 +31,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QInputDialog,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -48,6 +49,7 @@ from ..cancellation import (
     HoldTimeout,
     cancellable_sleep,
     count_task_holds,
+    set_location_probe,
     hold_actions,
     is_held,
     release_actions,
@@ -66,6 +68,12 @@ from ..engagement import (
     login_platforms,
     auto_like,
     auto_own_posts,
+    auto_like_comments,
+    comment_like_settings,
+    auto_review_comments,
+    review_comment_platforms,
+    review_comment_settings,
+    StopReview,
     auto_unfollow,
     chat_platforms,
     chat_settings,
@@ -261,6 +269,7 @@ class Field:
 
 
 _SEARCH = lambda spec: spec.search_url is not None  # noqa: E731
+_SHORTS = lambda spec: bool(spec.like and spec.like.shorts_search_url)  # noqa: E731
 
 FOLLOW_FIELDS = (
     Field("max_follows", "Follows per run", "int"),
@@ -285,12 +294,28 @@ LIKE_FIELDS = (
     Field("max_likes_per_24h", "Likes per 24h", "int"),
     Field("search_terms", "Search requests", "lines"),
     Field("search_scrolls", "Result pages per search", "int"),
+    Field("shorts", "Shorts only", "bool", _SHORTS),
 )
 CHAT_FIELDS = (
     Field("chat_url", "Chat URL (overrides account)", "text"),
     Field("messages", "Messages", "lines"),
     Field("interval", "Seconds between messages", "float"),
     Field("max_messages", "Messages per run", "int"),
+)
+REVIEW_COMMENT_FIELDS = (
+    Field("messages", "Draft comments", "lines"),
+    Field("shorts", "Shorts only", "bool", _SHORTS),
+    Field("replies", "Reply to a comment of each post", "bool", lambda s: s.comment_reply is not None),
+    Field("max_comments", "Comments per run", "int"),
+    Field("max_comments_per_24h", "Comments per 24h", "int"),
+    Field("search_terms", "Search requests", "lines"),
+)
+COMMENT_LIKE_FIELDS = (
+    Field("max_likes", "Comment likes per run", "int"),
+    Field("max_likes_per_24h", "Comment likes per 24h", "int"),
+    Field("comments_per_post", "Comments liked per video", "int"),
+    Field("shorts", "Under Shorts only", "bool", _SHORTS),
+    Field("search_terms", "Search requests", "lines"),
 )
 OWN_POSTS_FIELDS = (
     Field("like", "Like my posts", "bool"),
@@ -340,6 +365,7 @@ class ActionWorker(QThread):
     captcha = pyqtSignal(str)  # a check the automatic attempt couldn't clear: needs the operator
     captcha_cleared = pyqtSignal()
     blocked = pyqtSignal(str, str)  # (title, description): the site refuses the browser, nothing to solve
+    review = pyqtSignal(object)  # a ReviewItem: the operator decides what (if anything) is posted
 
     def __init__(self, title: str, action: Callable, automated: bool = True, count_checks: bool = True):
         """
@@ -352,15 +378,43 @@ class ActionWorker(QThread):
         self._action = action
         self._automated = automated
         self._count_checks = count_checks
+        self._review_answer: Optional[str] = None
+        self._review_done = threading.Event()
         self._browser_closed = threading.Event()
         self._driver = None  # for the observer callbacks
 
+    def _tab(self) -> Optional[str]:
+        try:
+            return self._driver.current_window_handle if self._driver is not None else None
+        except Exception:
+            return None
+
+    def approve(self, item) -> Optional[str]:
+        """
+        Approver of review_comments, on the worker thread: asks the window and waits
+        for the operator's answer. "" skips the post; the Stop button ends the review.
+        """
+        self._review_answer = None
+        self._review_done.clear()
+        self.review.emit(item)
+        while not self._review_done.wait(0.5):
+            cancellable_sleep(0, held=False)  # raises Cancelled once Stop was pressed
+        if self._review_answer is None:
+            raise StopReview()
+        return self._review_answer
+
+    def answer_review(self, text: Optional[str]) -> None:
+        """From the window: the text to post, "" to skip, None to stop."""
+        self._review_answer = text
+        self._review_done.set()
+
     def _on_human_check(self, description: str) -> None:
+        where = self._tab()  # only the action working in this tab waits for it
         if is_bot_block(description):
-            hold_actions(description, unsolvable=True)  # the action ends at its next step
+            hold_actions(description, unsolvable=True, where=where)  # the action ends at its next step
             self.blocked.emit(self.title, description)
             return
-        hold_actions(description)
+        hold_actions(description, where=where)
         if self._driver is not None:
             if try_solve_human_check(self._driver, description):
                 release_actions()
@@ -403,6 +457,7 @@ class ActionWorker(QThread):
                 still_active=is_held,
             )
             count_task_holds(self._count_checks)
+            set_location_probe(self._tab)
             result = self._action(driver)
             logger.info("■ %s finished: %s", self.title, result)
         except Cancelled:
@@ -421,6 +476,7 @@ class ActionWorker(QThread):
             else:
                 logger.exception("■ %s failed", self.title)
         finally:
+            set_location_probe(None)
             count_task_holds(False)
             stop_observer.set()
             release_actions()
@@ -572,13 +628,27 @@ class ControlPanel(QMainWindow):
             ))
         if spec.like:
             layout.addWidget(self._section(
-                "Like posts", "AUTO_LIKE", name, like_settings(name), LIKE_FIELDS,
+                "Like posts", "AUTO_LIKE", name, like_settings(name), [f for f in LIKE_FIELDS if f.applies(spec)],
                 ("Like", lambda: self._start_action(f"Like on {name}", lambda d, dry: auto_like(d, name, dry))),
             ))
         if spec.chat:
             layout.addWidget(self._section(
                 "My live chat", "AUTO_CHAT", name, chat_settings(name), CHAT_FIELDS,
                 ("Start chat", lambda: self._chat([name])),
+            ))
+        if spec.comment_like:
+            layout.addWidget(self._section(
+                "Like comments", "AUTO_COMMENT_LIKE", name, comment_like_settings(name), [f for f in COMMENT_LIKE_FIELDS if f.applies(spec)],
+                ("Like comments", lambda: self._start_action(
+                    f"Like comments on {name}", lambda d, dry: auto_like_comments(d, name, dry))),
+            ))
+        if name in review_comment_platforms():
+            layout.addWidget(self._section(
+                "Comment posts (each one reviewed)", "AUTO_REVIEW_COMMENT", name,
+                review_comment_settings(name), [f for f in REVIEW_COMMENT_FIELDS if f.applies(spec)],
+                ("Review comments", lambda: self._start_action(
+                    f"Review comments on {name}",
+                    lambda d, dry: auto_review_comments(d, name, self._worker.approve, dry))),
             ))
         if spec.own_posts:
             layout.addWidget(self._section(
@@ -680,6 +750,7 @@ class ControlPanel(QMainWindow):
         self._worker.captcha.connect(self._on_captcha)
         self._worker.captcha_cleared.connect(self._close_captcha_box)
         self._worker.blocked.connect(lambda title, what: self._on_bot_blocked([(title, what)]))
+        self._worker.review.connect(self._on_review)
         self._worker.finished.connect(self._on_finished)
         self._set_running(True, title)
         self._worker.start()
@@ -837,6 +908,19 @@ class ControlPanel(QMainWindow):
         )
         box.setModal(False)
         box.show()
+
+    def _on_review(self, item) -> None:
+        """A comment to approve: post it as is, edit it, or skip (Cancel / empty)."""
+        text, ok = QInputDialog.getMultiLineText(
+            self,
+            f"Comment on {item.platform}?",
+            f"{item.title or item.post_id}\n{item.url}\n\n"
+            "OK posts this text (edit it first if you like). Empty or Cancel: skip this post.\n"
+            "Stop (toolbar) ends the review.",
+            item.draft,
+        )
+        if self._worker is not None:
+            self._worker.answer_review(text.strip() if ok else "")
 
     def _on_captcha(self, what: str) -> None:
         """Only reached once the automatic attempt (click on "I'm not a robot") couldn't clear it."""

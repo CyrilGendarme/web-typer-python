@@ -12,7 +12,7 @@ goes on with its next step once released.
 import logging
 import threading
 import time
-from typing import Optional
+from typing import Callable, Optional
 
 __all__ = [
     "Cancelled",
@@ -24,6 +24,7 @@ __all__ = [
     "release_actions",
     "is_held",
     "count_task_holds",
+    "set_location_probe",
     "wait_if_held",
     "cancellable_sleep",
 ]
@@ -37,6 +38,10 @@ _released.set()
 _unsolvable: Optional[str] = None
 # Holds met by the running task (count_task_holds), None outside tasks
 _task_holds: Optional[int] = None
+# Where the hold was met (a browser tab), and how to tell where the actions are now:
+# a hold met on another tab than the one the action works in doesn't concern it
+_hold_where: Optional[str] = None
+_where_now: Optional[Callable[[], Optional[str]]] = None
 # Reminder in the logs while an action stays held
 _HOLD_REMINDER_EVERY = 60
 
@@ -73,14 +78,31 @@ def is_cancel_requested() -> bool:
     return _cancel.is_set()
 
 
-def hold_actions(reason: str, unsolvable: bool = False) -> None:
+def set_location_probe(probe: Optional[Callable[[], Optional[str]]]) -> None:
+    """`probe()` tells where the actions work now (the driver's tab), None to forget it."""
+    global _where_now
+    _where_now = probe
+
+
+def _elsewhere() -> bool:
+    """True if the hold was met on another tab than the one the actions work in now."""
+    if _hold_where is None or _where_now is None:
+        return False
+    try:
+        return _where_now() not in (None, _hold_where)
+    except Exception:  # browser gone: nothing to compare, the hold stands
+        return False
+
+
+def hold_actions(reason: str, unsolvable: bool = False, where: Optional[str] = None) -> None:
     """
     Running actions stop at their next pause until `release_actions()`. If what holds
     them is `unsolvable` (the browser itself is blocked), they end with HoldTimeout
     right away instead of waiting for the operator.
     """
-    global _unsolvable, _task_holds
+    global _unsolvable, _task_holds, _hold_where
     if _released.is_set():
+        _hold_where = where
         if _task_holds is not None:
             _task_holds += 1
         if unsolvable:
@@ -132,6 +154,12 @@ def wait_if_held() -> float:
     global _unsolvable
     if _released.is_set():
         return 0.0
+    if _elsewhere():
+        # Met on the tab of the action before (a block left on SoundCloud's tab must
+        # not stop Kick's): the observer holds again if it shows on this one
+        logger.info("Hold met on another tab, not this action's: dropped")
+        release_actions()
+        return 0.0
     too_many = _too_many_holds()
     if too_many:
         _released.set()
@@ -143,6 +171,10 @@ def wait_if_held() -> float:
     while not _released.wait(0.5):
         if _cancel.is_set():
             raise Cancelled()
+        if _elsewhere():
+            logger.info("Hold met on another tab, not this action's: dropped")
+            release_actions()
+            break
         if _unsolvable is not None:
             reason, _unsolvable = _unsolvable, None
             _released.set()

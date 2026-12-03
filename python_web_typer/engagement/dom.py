@@ -4,7 +4,9 @@ obfuscate and rotate their class names, but button labels stay stable.
 Each helper is a single JS round trip.
 """
 
+import re
 import time
+from urllib.parse import urlparse
 from typing import List, Optional, Sequence, Tuple
 
 from selenium.common.exceptions import (
@@ -29,6 +31,7 @@ __all__ = [
     "wait_until_liked",
     "read_text",
     "scroll_scope",
+    "sent_to_login",
     "wait_for",
     "wait_until_emptied",
     "wait_until_label_changes",
@@ -38,6 +41,9 @@ __all__ = [
 _PRELUDE = r"""
 const norm = s => (s || '').replace(/[’]/g, "'").replace(/\s+/g, ' ').trim().toLowerCase();
 const resolveScope = css => (css && document.querySelector(css)) || document.body;
+// Drawn on screen. offsetParent alone misses position: fixed elements (popup menus,
+// like Rumble's "Unfollow" under its notification bell)
+const shown = el => el.checkVisibility ? el.checkVisibility({visibilityProperty: true}) : !!el.offsetParent;
 const isFollowButton = (el, wanted) =>
     wanted.has(norm(el.innerText)) || wanted.has(norm(el.getAttribute('aria-label')));
 """
@@ -73,9 +79,9 @@ const wanted = new Set(labels);
 const re = new RegExp(profileRe, 'i');
 const out = [];
 for (const btn of scope.querySelectorAll('button, [role="button"]')) {
-    if (!btn.offsetParent || !isFollowButton(btn, wanted)) continue;
+    if (!shown(btn) || !isFollowButton(btn, wanted)) continue;
     let el = btn, href = null;
-    for (let depth = 0; depth < 10 && el && !href; depth++) {
+    for (let depth = 0; depth < 14 && el && !href; depth++) {
         el = el.parentElement;
         const link = el && [...el.querySelectorAll('a[href]')].find(a => re.test(a.href));
         if (link) href = link.href;
@@ -91,7 +97,7 @@ const [scopeCss, labels, exclude] = arguments;
 const wanted = new Set(labels);
 const selector = 'button, [role="button"], [role="menuitem"], [role="option"]';
 for (const btn of resolveScope(scopeCss).querySelectorAll(selector)) {
-    if (btn !== exclude && btn.offsetParent && isFollowButton(btn, wanted)) return btn;
+    if (btn !== exclude && shown(btn) && isFollowButton(btn, wanted)) return btn;
 }
 return null;
 """
@@ -111,9 +117,11 @@ const labelsOf = el => [
 // likedCss: matches the button once liked, where nothing else tells (Rumble)
 const isUnliked = (el, wanted, likedCss) => {
     if (likedCss && el.matches(likedCss)) return false;
+    // No labels: the button CSS alone identifies an unliked button (X's "like",
+    // whose label carries the count), liked_css the liked one
     return el.hasAttribute('aria-pressed')
         ? el.getAttribute('aria-pressed') === 'false'
-        : labelsOf(el).some(l => wanted.has(l));
+        : wanted.size === 0 || labelsOf(el).some(l => wanted.has(l));
 };
 """
 
@@ -122,7 +130,11 @@ const isUnliked = (el, wanted, likedCss) => {
 _FIND_LIKE_BUTTON_JS = _LIKE_PRELUDE + r"""
 const [scopeCss, labels, buttonCss, minSize, likedCss] = arguments;
 const wanted = new Set(labels);
-for (const el of resolveScope(scopeCss).querySelectorAll(buttonCss || 'button, [role="button"]')) {
+// Strict scope: a page without the post's own like area has no like button to use
+// (SoundCloud's player bar likes whatever track plays, not the page's)
+const scope = scopeCss ? document.querySelector(scopeCss) : document.body;
+if (!scope) return null;
+for (const el of scope.querySelectorAll(buttonCss || 'button, [role="button"]')) {
     if (!el.offsetParent) continue;
     const rect = el.getBoundingClientRect();
     if (Math.max(rect.width, rect.height) < minSize) continue;
@@ -296,6 +308,11 @@ def open_list_dialog(driver: WebDriver, dialog_css: str, link_re: str) -> bool:
         return False
     simulate_click(driver, link, wait_time=5)
     return bool(wait_for(driver, lambda d: find_visible(d, dialog_css), timeout=10))
+
+
+def sent_to_login(url: str) -> bool:
+    """A search URL that landed on a login / sign-up page instead (logged-out visitor)."""
+    return bool(re.search(r"^/(?:i/flow/login|i/jf/onboarding|login|signin|sign-in|accounts/login)(?:[/.]|$)", urlparse(url).path))
 
 
 def find_visible(driver: WebDriver, css: str) -> Optional[WebElement]:

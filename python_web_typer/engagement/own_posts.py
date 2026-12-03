@@ -140,7 +140,7 @@ def run_own_posts(session: OwnPostsSession, settings: dict, me: str) -> None:
     for post_id, url in candidates.items():
         if session.done:
             return
-        driver.get(url)
+        driver.get(like.post_page(post_id, url))
         cancellable_sleep(draw(AUTO_LIKE_VIEW_DELAY))
         actions = []
 

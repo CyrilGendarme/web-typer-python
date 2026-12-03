@@ -17,7 +17,7 @@ import os
 import re
 import time
 from dataclasses import dataclass
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 from typing import Callable, Dict, List, Optional, Tuple
 
 from selenium.common.exceptions import (
@@ -159,6 +159,13 @@ _TRY_AGAIN_LABELS = (
 _REJECT_ALL = ("reject all", "tout refuser", "rejeter", "reject", "alles weigeren", "alle ablehnen")
 
 
+# Buttons skipping an offer met after login (normalised labels, see dom.py)
+_NOT_NOW = (
+    "not now", "pas maintenant", "skip", "passer", "ignorer", "plus tard", "later",
+    "nu niet", "overslaan", "jetzt nicht", "überspringen",
+)
+
+
 @dataclass(frozen=True)
 class LoginSpec:
     url: str
@@ -167,6 +174,10 @@ class LoginSpec:
     session_cookie: Optional[str] = None
     # Element only shown to logged-out visitors (login button, password field)
     logged_out_css: str = 'input[type="password"]'
+    # Pages met once the credentials passed, before the site's session is set
+    # (Google's passkey offer): URL regex -> labels of the button that skips them.
+    # Without such a button, the page's "continue" URL parameter is followed.
+    interstitials: Tuple[Tuple[str, Tuple[str, ...]], ...] = ()
 
 
 LOGIN_SPECS: Dict[str, LoginSpec] = {
@@ -239,6 +250,13 @@ LOGIN_SPECS: Dict[str, LoginSpec] = {
         ),
         session_cookie="LOGIN_INFO",
         logged_out_css="#identifierId, input[name='Passwd']",
+        # "Create a passkey?", "Set a home address" and other offers after the
+        # password (accounts.google.com speedbumps, gds.google.com account setup):
+        # LOGIN_INFO is only set back on youtube.com
+        interstitials=(
+            (r"^https://accounts\.google\.com/.*/speedbump/", _NOT_NOW),
+            (r"^https://gds\.google\.com/", _NOT_NOW),
+        ),
     ),
     "rumble": LoginSpec(
         url="https://rumble.com/login.php",
@@ -264,6 +282,32 @@ LOGIN_SPECS: Dict[str, LoginSpec] = {
             submit('form button[type="submit"]'),
         ),
         logged_out_css='[data-testid="login"]',
+    ),
+    # Email login form; TikTok often follows with a puzzle CAPTCHA (left to the operator)
+    "tiktok": LoginSpec(
+        url="https://www.tiktok.com/login/phone-or-email/email",
+        steps=(
+            dismiss(None, *_REJECT_ALL),
+            fill("login", 'input[name="username"]'),
+            fill("password", 'input[type="password"]'),
+            submit('button[data-e2e="login-button"]'),
+        ),
+        session_cookie="sessionid",
+    ),
+    # Two steps: username / email -> Next -> password -> Log in. An "unusual
+    # activity" step asking the username or phone again is left to the operator
+    "x": LoginSpec(
+        url="https://x.com/i/flow/login",
+        steps=(
+            dismiss(None, *_REJECT_ALL),
+            fill("login", 'input[name="username_or_email"], input[autocomplete="username"], input[name="text"]'),
+            # The password field is already in the page, hidden: "Continue" shows it
+            # (Enter in the username field doesn't)
+            submit('button[type="submit"]', *_CONTINUE_LABELS),
+            fill("password", 'input[name="password"]:not([aria-hidden="true"])'),
+            submit(None, "log in", "se connecter", "connexion", "inloggen", "anmelden"),
+        ),
+        session_cookie="auth_token",
     ),
     "twitch": LoginSpec(
         url="https://www.twitch.tv/login",
@@ -319,7 +363,22 @@ def dump_page(driver: WebDriver, platform: str, reason: str) -> Optional[str]:
     return prefix
 
 
+# A field that can be typed into now: drawn with a size, not see-through or
+# disabled (X keeps its password field in the page, hidden, until "Next")
+_FIND_USABLE_FIELD_JS = r"""
+for (const el of document.querySelectorAll(arguments[0])) {
+    if (!el.offsetParent || el.disabled || el.readOnly) continue;
+    const rect = el.getBoundingClientRect(), style = getComputedStyle(el);
+    if (rect.width < 2 || rect.height < 2 || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) continue;
+    return el;
+}
+return null;
+"""
+
+
 def _find(driver: WebDriver, step: Step) -> Optional[WebElement]:
+    if step.kind == "fill":
+        return driver.execute_script(_FIND_USABLE_FIELD_JS, step.css)
     if step.css:
         element = find_visible(driver, step.css)
         if element is not None:
@@ -460,7 +519,13 @@ class _LoginRun:
             self.last_field.send_keys(Keys.ENTER)
             return
 
-        element = self.wait_for(lambda d: _find(d, step), step.timeout)
+        def find(d):
+            # The operator may pick another tab meanwhile: a hidden page stops drawing
+            # (Google's password step froze mid-transition), so keep ours in front
+            ensure_focus(d)
+            return _find(d, step)
+
+        element = self.wait_for(find, step.timeout)
         if element is None:
             raise LoginFailed(f"{step.describe()}: not found")
 
@@ -617,6 +682,27 @@ def session_state(driver: WebDriver, platform: str) -> Optional[bool]:
     return False
 
 
+def _skip_interstitial(driver: WebDriver, platform: str) -> None:
+    """Gets past an offer shown after the credentials passed (LoginSpec.interstitials)."""
+    try:
+        url = driver.current_url
+    except WebDriverException:
+        return
+    for url_re, labels in LOGIN_SPECS[platform].interstitials:
+        if not re.search(url_re, url):
+            continue
+        button = wait_for(driver, lambda d: find_follow_button(d, labels), timeout=5)
+        if button is not None:
+            logger.info("[%s] Skipping %s", platform, urlparse(url).path)
+            simulate_click(driver, button, wait_time=5)
+            return
+        target = parse_qs(urlparse(url).query).get("continue", [None])[0]
+        if target and urlparse(target).scheme == "https":
+            logger.info("[%s] No way past %s, going on to %s", platform, urlparse(url).path, target)
+            driver.get(target)
+        return
+
+
 def _wait_session(run: "_LoginRun", timeout: float, after_check: Optional[float] = None) -> bool:
     """
     Waits for a logged-in sign, confirmed a moment later (pages flicker while
@@ -628,6 +714,7 @@ def _wait_session(run: "_LoginRun", timeout: float, after_check: Optional[float]
     seen = checks_solved()
     while time.monotonic() < deadline:
         _check_page(driver, platform)
+        _skip_interstitial(driver, platform)
         if is_logged_in(driver, platform):
             cancellable_sleep(3)
             if is_logged_in(driver, platform):

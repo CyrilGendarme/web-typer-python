@@ -1,23 +1,38 @@
 """
 Usage:
-    python main.py login [platform ...]    log in once (config.CREDENTIALS), kept in the browser profile
+    python main.py login [platform ...]    log in once (config.CREDENTIALS), kept in the browser profile;
+                                           sites whose bot protection refuses it get a plain window at the end
     python main.py login --by-hand platform ...
                                            log in yourself in a plain (not automated) window
-    python main.py follow [platform ...] [--dry-run]
-                                           auto-follow (default: enabled platforms)
-    python main.py unfollow platform ... [--dry-run] [--yes]
-                                           unfollow everyone except the keep list
-    python main.py like [platform ...] [--dry-run]
-                                           like posts (instagram, youtube, soundcloud)
-    python main.py chat [platform ...] [--dry-run]
-                                           timed messages in your own live chats
-    python main.py own-posts [platform ...] [--dry-run]
+    python main.py status [platform ...]   login state per platform, and what was recorded
+    python main.py follow [platform ...]   auto-follow (default: enabled platforms; Twitch / Kick
+                                           also browse the live categories picked in the GUI)
+    python main.py unfollow platform ... [--yes] [--bot-followed-only]
+                                           unfollow everyone except the keep list (or only the
+                                           accounts the bot followed itself)
+    python main.py like [platform ...]     like posts found by search (YouTube: Shorts with the "shorts" setting)
+    python main.py like-comments [platform ...]
+                                           like comments under the posts found by search (YouTube)
+    python main.py review-comments [platform ...]
+                                           comment others' posts (Instagram: or reply to a comment),
+                                           each comment approved by you in the terminal first
+    python main.py chat [platform ...]     timed messages in your own live chats
+    python main.py own-posts [platform ...]
                                            like / comment your own latest posts
-    python main.py stats                   accounts followed/skipped per platform
+    python main.py stats                   what was recorded per platform and action
     python main.py gui                     control panel (settings, actions, logs)
     python main.py demo                    Google search demo
 
-    --dry-run: goes through the pages and finds the buttons, clicks / types / records nothing
+  Options of the actions (follow, unfollow, like, like-comments, review-comments, chat, own-posts):
+    --dry-run       goes through the pages and finds the buttons, clicks / types / records nothing
+    --limit N       at most N actions per platform this run (testing)
+    --watch SECS    after each real action, leave the page up to SECS and log what it did
+    --unattended    nobody at the browser: an unsolved CAPTCHA ends the platform's action
+                    after config.UNATTENDED_HOLD_TIMEOUT (not for review-comments)
+
+  After each real action the page is left alone until it settles (redirects, checks
+  showing are logged); an action meeting config.HUMAN_CHECK_MAX_PER_TASK checks is
+  abandoned for the run; the computer is kept awake while a command runs.
 
 The automation browser (its own profile, apart from your everyday browser) stays open
 when a command ends: each website has its own tab, found again and refreshed by the
@@ -52,12 +67,18 @@ from python_web_typer.engagement import (
     like_platforms,
     own_account,
     own_posts_platforms,
+    comment_like_platforms,
+    review_comment_platforms,
+    ReviewItem,
+    StopReview,
     unfollow_settings,
 )
 from python_web_typer.cancellation import (
     Cancelled,
+    cancellable_sleep,
     hold_actions,
     is_held,
+    set_location_probe,
     release_actions,
     request_cancel,
 )
@@ -118,6 +139,7 @@ def browser_session():
     ui_interaction_queue = TasksQueue([ui_func_map])
     driver = get_webdriver()
     stop_observer = threading.Event()
+    set_location_probe(lambda: _tab(driver))
 
     try:
         start_consent_refuser(driver, stop_observer)
@@ -138,6 +160,7 @@ def browser_session():
             pause_between_tasks=DEBUG_DELAY if DEBUG else 0,
         )
     finally:
+        set_location_probe(None)
         stop_observer.set()
         release_webdriver(driver)
 
@@ -196,6 +219,53 @@ def run_chat(platforms, dry_run: bool = False) -> None:
         tasks_queue.add_task(CommonTasks.AUTO_CHAT, driver, platforms, dry_run)
 
 
+def run_like_comments(platforms, dry_run: bool = False) -> None:
+    with browser_session() as (driver, tasks_queue):
+        for platform in platforms:
+            tasks_queue.add_task(CommonTasks.AUTO_LIKE_COMMENTS, driver, platform, dry_run)
+
+
+def _read_line() -> Optional[str]:
+    """Next line typed in the terminal (background reader), None once the input ended."""
+    global _stdin_reader
+    if _stdin_reader is None:
+        _stdin_reader = threading.Thread(target=_read_stdin, name="stdin", daemon=True)
+        _stdin_reader.start()
+    while True:
+        try:
+            return _typed_lines.get(timeout=1)
+        except queue.Empty:
+            cancellable_sleep(0, held=False)  # raises Cancelled once a stop was requested
+
+
+def _terminal_approver(item: ReviewItem) -> Optional[str]:
+    """
+    Shows the post and the draft; the operator decides. Nothing is posted otherwise.
+    "q", or the end of the input, stops the whole review (the next platforms too).
+    """
+    if _terminal_approver.stopped:
+        raise StopReview()
+    print(f"\n--- {item.platform}: {item.title or item.post_id}\n    {item.url}\n    draft: {item.draft}")
+    print("    Enter: post the draft | other text: post that instead | s: skip | q: stop")
+    line = _read_line()
+    answer = "q" if line is None else line.strip()
+    if answer.lower() == "q":
+        _terminal_approver.stopped = True
+        raise StopReview()
+    if answer.lower() == "s":
+        return None
+    return answer or item.draft
+
+
+_terminal_approver.stopped = False
+
+
+def run_review_comments(platforms, dry_run: bool = False) -> None:
+    with browser_session() as (driver, tasks_queue):
+        for platform in platforms:
+            tasks_queue.add_task(CommonTasks.AUTO_REVIEW_COMMENTS, driver, platform, _terminal_approver, dry_run)
+
+
 def run_own_posts(platforms, dry_run: bool = False) -> None:
     with browser_session() as (driver, tasks_queue):
         for platform in platforms:
@@ -211,6 +281,7 @@ _stdin_reader: Optional[threading.Thread] = None
 def _read_stdin() -> None:
     for line in sys.stdin:
         _typed_lines.put(line)
+    _typed_lines.put(None)  # end of input: nobody will answer any more
 
 
 def wait_for_enter(driver, prompt: str) -> bool:
@@ -232,14 +303,22 @@ def wait_for_enter(driver, prompt: str) -> bool:
                 return False
 
 
+def _tab(driver) -> Optional[str]:
+    try:
+        return driver.current_window_handle
+    except WebDriverException:
+        return None
+
+
 def _hold_for_human_check(driver, description: str) -> None:
     """Observer: a CAPTCHA / verification showed. The action waits at its next step until solved."""
+    where = _tab(driver)  # only the action working in this tab waits for it
     if is_bot_block(description):
-        hold_actions(description, unsolvable=True)  # the action ends at its next step
+        hold_actions(description, unsolvable=True, where=where)  # the action ends at its next step
         print(f"\n!!! {description}: the site refuses the automated browser, nothing to solve. "
               "Log in by hand (python main.py login --by-hand <platform>).")
         return
-    hold_actions(description)
+    hold_actions(description, where=where)
     if try_solve_human_check(driver, description):
         release_actions()
         return
@@ -312,16 +391,41 @@ def run_login_by_hand(platforms) -> None:
         release_webdriver(driver)
 
 
-def show_stats() -> None:
+def show_stats(indent: str = "") -> None:
     with FollowedStore(AUTO_FOLLOW_DB_PATH) as store:
         stats = store.stats()
     if not stats:
-        print("No account handled yet.")
+        print(f"{indent}No account handled yet.")
+    # "youtube:comment-likes" etc. are the other actions' records of a platform
     for platform, counts in sorted(stats.items()):
         print(
-            f"{platform:<12} "
+            f"{indent}{platform:<24} "
             + ", ".join(f"{s}: {n}" for s, n in sorted(counts.items()))
         )
+
+
+_SESSION_WORDS = {True: "logged in", False: "NOT logged in", None: "can't tell (check page or slow site)"}
+
+
+def show_status(platforms) -> None:
+    """Login state of each platform (read from its tab), then what the bot recorded."""
+    from python_web_typer.engagement.login import site_session
+
+    driver = get_webdriver()
+    try:
+        print("Sessions:")
+        for platform in platforms:
+            try:
+                PLATFORMS[platform].open_tab(driver)
+                state = site_session(driver, platform)
+            except WebDriverException as e:
+                state = None
+                logger.debug("[%s] Session check failed: %s", platform, str(e).splitlines()[0])
+            print(f"  {platform:<12} {_SESSION_WORDS[state]}")
+    finally:
+        release_webdriver(driver)
+    print("Recorded (all time):")
+    show_stats(indent="  ")
 
 
 def parse_args() -> argparse.Namespace:
@@ -329,12 +433,12 @@ def parse_args() -> argparse.Namespace:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("login", "follow", "like", "chat", "own-posts"):
+    for name in ("login", "follow", "like", "like-comments", "review-comments", "chat", "own-posts"):
         command = commands.add_parser(name)
         command.add_argument(
             "platforms", nargs="*", metavar="platform", help=", ".join(PLATFORMS)
         )
-    for name in ("follow", "like", "chat", "own-posts"):
+    for name in ("follow", "like", "like-comments", "review-comments", "chat", "own-posts"):
         commands.choices[name].add_argument(
             "--dry-run",
             action="store_true",
@@ -361,7 +465,7 @@ def parse_args() -> argparse.Namespace:
         help="only unfollow accounts the bot followed itself (this run; the setting is "
         "AUTO_UNFOLLOW bot_followed_only)",
     )
-    for name in ("follow", "unfollow", "like", "chat", "own-posts"):
+    for name in ("follow", "unfollow", "like", "like-comments", "review-comments", "chat", "own-posts"):
         commands.choices[name].add_argument(
             "--unattended",
             action="store_true",
@@ -378,6 +482,8 @@ def parse_args() -> argparse.Namespace:
             help="after each real action, leave the page as it is for SECONDS and log where it ended up",
         )
     commands.add_parser("stats")
+    status = commands.add_parser("status", help="login state per platform, and what was recorded")
+    status.add_argument("platforms", nargs="*", metavar="platform", help=", ".join(PLATFORMS))
     commands.add_parser("demo")
     commands.add_parser("gui")
 
@@ -386,6 +492,8 @@ def parse_args() -> argparse.Namespace:
         "like": like_platforms(),
         "chat": chat_platforms(),
         "own-posts": own_posts_platforms(),
+        "like-comments": comment_like_platforms(),
+        "review-comments": review_comment_platforms(),
     }.get(args.command, list(PLATFORMS))
     unknown = set(getattr(args, "platforms", ())) - set(allowed)
     if unknown:
@@ -411,6 +519,8 @@ def main(args: argparse.Namespace) -> None:
         raise SystemExit(run_gui())
     elif args.command == "demo":
         run_demo()
+    elif args.command == "status":
+        show_status(args.platforms or list(PLATFORMS))
     elif args.command == "stats":
         show_stats()
     elif args.command == "login":
@@ -435,6 +545,15 @@ def main(args: argparse.Namespace) -> None:
         except ValueError as e:
             raise SystemExit(f"Invalid config.AUTO_CHAT: {e}")
         run_chat(platforms, args.dry_run)
+    elif args.command == "review-comments":
+        # Every comment is approved by a person: a real run needs a terminal to ask in
+        if not args.dry_run and not sys.stdin.isatty():
+            raise SystemExit("review-comments asks you to approve every comment: run it in a terminal.")
+        if getattr(args, "unattended", False):
+            raise SystemExit("review-comments needs you at the screen: --unattended doesn't apply.")
+        run_review_comments(args.platforms or review_comment_platforms(), args.dry_run)
+    elif args.command == "like-comments":
+        run_like_comments(args.platforms or comment_like_platforms(), args.dry_run)
     elif args.command == "own-posts":
         platforms = args.platforms or own_posts_platforms(configured_only=True)
         if not platforms:
