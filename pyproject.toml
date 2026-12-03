@@ -13,7 +13,7 @@ dependencies = [
     "psutil>=6.0",
     "keyboard",
     "pyautogui",
-    "PyQt6",
+    "PyQt6>=6.6",
     "pygetwindow; platform_system == 'Windows'",
     "pywin32; platform_system == 'Windows'",
 ]
