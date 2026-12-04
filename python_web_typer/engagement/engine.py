@@ -137,6 +137,11 @@ class PlatformSpec:
         open on the site (refreshed the first time of a run), else a new one.
         """
         open_site_tab(driver, self.name, self.profile_url.format(id=""))
+        # Another login of this platform selected since: its session goes in
+        from .account_switch import ensure_account
+
+        if ensure_account(driver, self):
+            driver.refresh()
 
     def account_id(self, url: str) -> Optional[str]:
         match = re.match(self.profile_url_re, url, re.IGNORECASE)

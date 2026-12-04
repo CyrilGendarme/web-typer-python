@@ -15,6 +15,10 @@ from ..config import AUTO_FOLLOW_DB_PATH
 
 __all__ = ["FOLLOWED", "SKIPPED", "UNFOLLOWED", "FollowedStore", "ReadOnlyStore"]
 
+# Records of the selected login of a platform ("instagram#artist"): its follows,
+# likes and 24h caps are its own (python_web_typer.accounts)
+from ..accounts import store_key  # noqa: E402
+
 logger = logging.getLogger(__name__)
 
 FOLLOWED = "followed"
@@ -67,7 +71,7 @@ class FollowedStore:
         """
         row = self._conn.execute(
             "SELECT status, follower_count FROM accounts WHERE platform = ? AND account_id = ?",
-            (platform, account_id),
+            (store_key(platform), account_id),
         ).fetchone()
         if row is None:
             return False
@@ -95,20 +99,20 @@ class FollowedStore:
                     follower_count = COALESCE(excluded.follower_count, follower_count),
                     updated_at = excluded.updated_at
                 """,
-                (platform, account_id, status, url, follower_count, _now().isoformat()),
+                (store_key(platform), account_id, status, url, follower_count, _now().isoformat()),
             )
 
     def status(self, platform: str, account_id: str) -> Optional[str]:
         """FOLLOWED / SKIPPED / UNFOLLOWED as recorded, None for an account never handled."""
         row = self._conn.execute(
-            "SELECT status FROM accounts WHERE platform = ? AND account_id = ?", (platform, account_id)
+            "SELECT status FROM accounts WHERE platform = ? AND account_id = ?", (store_key(platform), account_id)
         ).fetchone()
         return row[0] if row else None
 
     def count_since(self, platform: str, status: str, since: datetime) -> int:
         return self._conn.execute(
             "SELECT COUNT(*) FROM accounts WHERE platform = ? AND status = ? AND updated_at >= ?",
-            (platform, status, since.isoformat()),
+            (store_key(platform), status, since.isoformat()),
         ).fetchone()[0]
 
     def count_last_24h(self, platform: str, status: str = FOLLOWED) -> int:

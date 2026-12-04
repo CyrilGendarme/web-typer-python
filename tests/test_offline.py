@@ -398,3 +398,82 @@ def test_setup_check(monkeypatch):
     assert rows[("instagram", "follow")].state == READY
     assert rows[("rumble", "unfollow")].state in (WARNING, MISSING)  # nothing kept but your account
     assert "missing" in setup_check.format_setup(list(rows.values()))
+
+
+@pytest.fixture
+def _logins(monkeypatch):
+    """A throwaway copy of the logins, so tests never touch the real settings."""
+    import copy
+
+    from python_web_typer import accounts
+
+    for name in ("ACCOUNTS", "ACTIVE_ACCOUNT", "CREDENTIALS", "OWN_ACCOUNTS"):
+        monkeypatch.setattr(config, name, copy.deepcopy(getattr(config, name)))
+    accounts.ensure_defaults()
+    return accounts
+
+
+def test_logins_select_add_remove(_logins):
+    accounts = _logins
+    accounts.add("instagram", "artist")
+    accounts.update("instagram", "login", "artist@example.com")
+    accounts.update("instagram", "own_account", "popuri.fm")
+    assert config.CREDENTIALS["instagram"]["login"] == "artist@example.com"
+    assert config.OWN_ACCOUNTS["instagram"] == "popuri.fm"
+    accounts.select("instagram", "default")
+    assert config.CREDENTIALS["instagram"]["login"] != "artist@example.com"
+    accounts.remove("instagram", "artist")
+    assert accounts.labels("instagram") == ["default"]
+    with pytest.raises(ValueError):
+        accounts.remove("instagram", "default")  # never the last one
+    with pytest.raises(ValueError):
+        accounts.add("instagram", "a#b")
+
+
+def test_records_are_kept_per_login(_logins, tmp_path):
+    from python_web_typer.engagement.store import FOLLOWED, FollowedStore
+
+    accounts = _logins
+    with FollowedStore(str(tmp_path / "db.sqlite3")) as store:
+        store.mark("instagram", "someone", FOLLOWED)  # by the default login
+        accounts.add("instagram", "artist")
+        assert not store.is_known("instagram", "someone")  # the artist login never followed them
+        assert store.count_last_24h("instagram") == 0
+        accounts.select("instagram", "default")
+        assert store.is_known("instagram", "someone") and store.count_last_24h("instagram") == 1
+
+
+def test_session_swap(_logins, monkeypatch, tmp_path):
+    from python_web_typer.engagement import account_switch
+
+    monkeypatch.setattr(account_switch, "SESSIONS_DIR", str(tmp_path))
+    monkeypatch.setattr(account_switch, "_LIVE_PATH", str(tmp_path / "live.json"))
+
+    class Browser:
+        def __init__(self):
+            self.cookies = [
+                {"name": "sessionid", "value": "default-session", "domain": ".instagram.com", "path": "/"},
+                {"name": "SID", "value": "google", "domain": ".google.com", "path": "/"},
+            ]
+
+        def execute_cdp_cmd(self, command, params):
+            if command == "Network.getAllCookies":
+                return {"cookies": list(self.cookies)}
+            if command == "Network.deleteCookies":
+                self.cookies = [c for c in self.cookies if not (c["name"] == params["name"] and c["domain"] == params["domain"])]
+            if command == "Network.setCookies":
+                self.cookies += params["cookies"]
+            return {}
+
+    browser, spec = Browser(), PLATFORMS["instagram"]
+    accounts = _logins
+    assert not account_switch.ensure_account(browser, spec)  # nothing to swap
+    accounts.add("instagram", "artist")
+    assert account_switch.ensure_account(browser, spec)
+    assert [c["name"] for c in browser.cookies] == ["SID"]  # Instagram's session out, Google's untouched
+    browser.cookies.append({"name": "sessionid", "value": "artist-session", "domain": ".instagram.com", "path": "/"})
+    accounts.select("instagram", "default")
+    assert account_switch.ensure_account(browser, spec)
+    assert {c["value"] for c in browser.cookies if c["name"] == "sessionid"} == {"default-session"}  # restored
+    assert account_switch.live_account("instagram") == "default"
+    assert account_switch.cookie_domains(PLATFORMS["youtube"]) == ["youtube.com", "google.com"]

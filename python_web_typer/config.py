@@ -326,6 +326,17 @@ USER_SETTINGS_PATH = os.path.join(
     os.path.expanduser("~"), ".python_web_typer", "settings.json"
 )
 
+# Several logins per platform (see accounts.py), picked in the GUI's Account
+# dropdown or with "python main.py accounts use": {platform: {label: {"login",
+# "password", "own_account"}}} and the selected label per platform. The selected
+# login is copied into CREDENTIALS and OWN_ACCOUNTS at start and on every change.
+ACCOUNTS = {}
+ACTIVE_ACCOUNT = {}
+
 from .user_settings import load_user_settings  # noqa: E402
 
 load_user_settings(USER_SETTINGS_PATH, globals())
+
+from .accounts import ensure_defaults  # noqa: E402
+
+ensure_defaults()

@@ -20,6 +20,8 @@ Usage:
     python main.py own-posts [platform ...]
                                            like / comment your own latest posts
     python main.py setup [platform ...]    what each action still needs (settings), no browser
+    python main.py accounts [use PLATFORM LABEL]
+                                           logins per platform (several possible), select one
     python main.py stats                   what was recorded per platform and action
     python main.py gui                     control panel (settings, actions, logs)
     python main.py demo                    Google search demo
@@ -412,6 +414,26 @@ def show_stats(indent: str = "") -> None:
         )
 
 
+def show_or_select_accounts(args) -> None:
+    """Lists the logins of each platform (* selected), or selects one and saves it."""
+    from python_web_typer import accounts
+    from python_web_typer.user_settings import save_user_settings
+
+    if args.use:
+        if not (args.platform and args.label):
+            raise SystemExit("usage: python main.py accounts use PLATFORM LABEL")
+        try:
+            accounts.select(args.platform, args.label)
+        except ValueError as e:
+            raise SystemExit(str(e))
+        save_user_settings(config.USER_SETTINGS_PATH, vars(config))
+        print(f"{args.platform}: login {args.label!r} selected (its session goes in at the next run)")
+        return
+    for platform in PLATFORMS:
+        names = [("* " if label == accounts.active(platform) else "  ") + label for label in accounts.labels(platform)]
+        print(f"{platform:<12} {'   '.join(names)}")
+
+
 _SESSION_WORDS = {True: "logged in", False: "NOT logged in", None: "can't tell (check page or slow site)"}
 
 
@@ -429,7 +451,10 @@ def show_status(platforms) -> None:
             except WebDriverException as e:
                 state = None
                 logger.debug("[%s] Session check failed: %s", platform, str(e).splitlines()[0])
-            print(f"  {platform:<12} {_SESSION_WORDS[state]}")
+            from python_web_typer import accounts
+
+            login = f"[{accounts.active(platform)}]" if accounts.active(platform) else ""
+            print(f"  {platform:<12} {login:<14} {_SESSION_WORDS[state]}")
     finally:
         release_webdriver(driver)
     print("Recorded (all time):")
@@ -490,6 +515,10 @@ def parse_args() -> argparse.Namespace:
             help="after each real action, leave the page as it is for SECONDS and log where it ended up",
         )
     commands.add_parser("stats")
+    accounts_cmd = commands.add_parser("accounts", help="logins per platform; 'use PLATFORM LABEL' selects one")
+    accounts_cmd.add_argument("use", nargs="?", choices=["use"], help="select a login")
+    accounts_cmd.add_argument("platform", nargs="?", help=", ".join(PLATFORMS))
+    accounts_cmd.add_argument("label", nargs="?", help="the login's name")
     setup = commands.add_parser("setup", help="what each action still needs, per platform (no browser)")
     setup.add_argument("platforms", nargs="*", metavar="platform", help=", ".join(PLATFORMS))
     status = commands.add_parser("status", help="login state per platform, and what was recorded")
@@ -533,6 +562,8 @@ def main(args: argparse.Namespace) -> None:
         from python_web_typer.engagement.setup_check import check_setup, format_setup
 
         print(format_setup(check_setup(args.platforms or None)))
+    elif args.command == "accounts":
+        show_or_select_accounts(args)
     elif args.command == "status":
         show_status(args.platforms or list(PLATFORMS))
     elif args.command == "stats":

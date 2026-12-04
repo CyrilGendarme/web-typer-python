@@ -53,7 +53,7 @@ from qt_ui_kit import (
 )
 from qt_ui_kit.theme import SPACE_MD, SPACE_XS
 
-from .. import config
+from .. import accounts, config
 from ..cancellation import (
     Cancelled,
     HoldTimeout,
@@ -571,6 +571,23 @@ class ControlPanel(QMainWindow):
 
         account = QGroupBox("Account")
         form = form_layout(parent=account)
+
+        # Several logins per platform: the dropdown picks the one the actions use
+        picker_row = QWidget()
+        picker_layout = hbox(parent=picker_row)
+        picker = QComboBox()
+        picker.addItems(accounts.labels(name))
+        picker.setCurrentText(accounts.active(name) or "")
+        picker.setToolTip("The login the actions use on this platform. Its browser session is swapped in at the next run.")
+        add_button = QPushButton("Add")
+        add_button.setToolTip("A new login for this platform")
+        remove_button = QPushButton("Remove")
+        remove_button.setToolTip("Remove the selected login (not the last one)")
+        for widget in (picker, add_button, remove_button):
+            picker_layout.addWidget(widget)
+        picker_layout.addStretch()
+        add_form_row(form, "Login set", picker_row)
+
         account_edit = QLineEdit(config.OWN_ACCOUNTS.get(name, ""))
         account_edit.setPlaceholderText("@name, name or profile URL")
         account_edit.textChanged.connect(lambda text: self._set_own_account(name, text))
@@ -585,6 +602,62 @@ class ControlPanel(QMainWindow):
         password_edit.setPlaceholderText("saved in plain text in the settings file")
         password_edit.textChanged.connect(lambda text: self._set_credential(name, "password", text))
         add_form_row(form, "Password", password_edit)
+
+        def show_selected() -> None:
+            """The selected login's fields, without counting it as an edit."""
+            current = accounts.entry(name)
+            for edit, field in ((account_edit, "own_account"), (login_edit, "login"), (password_edit, "password")):
+                edit.blockSignals(True)
+                edit.setText(current.get(field, ""))
+                edit.blockSignals(False)
+
+        def on_pick(label: str) -> None:
+            if label and label != accounts.active(name):
+                accounts.select(name, label)
+                show_selected()
+                self._dirty = True
+                logger.info("[%s] Login %r selected: its session goes in at the next action", name, label)
+
+        def on_add() -> None:
+            label, ok = QInputDialog.getText(self, f"New {name} login", "Name of this login (e.g. artist, personal):")
+            if not ok or not label.strip():
+                return
+            try:
+                accounts.add(name, label)
+            except ValueError as e:
+                QMessageBox.warning(self, "Login not added", str(e))
+                return
+            picker.blockSignals(True)
+            picker.addItem(label.strip())
+            picker.setCurrentText(label.strip())
+            picker.blockSignals(False)
+            show_selected()
+            self._dirty = True
+
+        def on_remove() -> None:
+            label = accounts.active(name)
+            answer = QMessageBox.question(
+                self, f"Remove {name} login", f"Remove the login {label!r} (its login / password / account)?"
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            try:
+                accounts.remove(name, label)
+            except ValueError as e:
+                QMessageBox.warning(self, "Login not removed", str(e))
+                return
+            picker.blockSignals(True)
+            picker.clear()
+            picker.addItems(accounts.labels(name))
+            picker.setCurrentText(accounts.active(name) or "")
+            picker.blockSignals(False)
+            show_selected()
+            self._dirty = True
+
+        picker.currentTextChanged.connect(on_pick)
+        add_button.clicked.connect(on_add)
+        remove_button.clicked.connect(on_remove)
+
         form.addRow(self._buttons(
             ("Log in", lambda: self._login(spec)),
             ("Log in by hand", lambda: self._login_by_hand(spec)),
@@ -691,11 +764,11 @@ class ControlPanel(QMainWindow):
     # ----- settings -----
 
     def _set_own_account(self, platform: str, text: str) -> None:
-        config.OWN_ACCOUNTS[platform] = text.strip()
+        accounts.update(platform, "own_account", text.strip())  # the selected login's
         self._dirty = True
 
     def _set_credential(self, platform: str, key: str, value: str) -> None:
-        config.CREDENTIALS.setdefault(platform, {})[key] = value
+        accounts.update(platform, key, value)  # the selected login's
         self._dirty = True
 
     def _save(self) -> bool:

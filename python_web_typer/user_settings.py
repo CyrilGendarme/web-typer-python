@@ -21,6 +21,8 @@ logger = logging.getLogger(__name__)
 EDITABLE_SETTINGS = (
     "OWN_ACCOUNTS",
     "CREDENTIALS",
+    "ACCOUNTS",
+    "ACTIVE_ACCOUNT",
     "AUTO_FOLLOW",
     "AUTO_UNFOLLOW",
     "AUTO_LIKE",
