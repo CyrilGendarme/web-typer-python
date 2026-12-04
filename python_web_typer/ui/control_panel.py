@@ -26,6 +26,7 @@ from PyQt6.QtWidgets import (
     QDoubleSpinBox,
     QGroupBox,
     QLabel,
+    QListWidget,
     QLineEdit,
     QMainWindow,
     QInputDialog,
@@ -541,10 +542,145 @@ class ControlPanel(QMainWindow):
         layout.addLayout(toolbar)
 
         tabs = QTabWidget()
+        tabs.addTab(self._build_routines_tab(), "Routines")
         for name, spec in PLATFORMS.items():
             tabs.addTab(self._build_platform_tab(spec), name.capitalize())
         layout.addWidget(tabs)
         return top
+
+    def _build_routines_tab(self) -> QWidget:
+        """Routines: named lists of actions, edited here and run with one click."""
+        from ..engagement.routines import ACTIONS, action_platforms, describe_step, run_routine, validate_routine
+
+        page = QWidget()
+        layout = vbox(margins=SPACE_MD, parent=page)
+
+        picker = QComboBox()
+        picker.addItems(list(config.ROUTINES))
+        new_button, delete_button = QPushButton("New"), QPushButton("Delete")
+        run_button = QPushButton("Run routine")
+        set_variant(run_button, "accent")
+        run_button.setToolTip("Runs every step in order (Dry run / max / Stop in the toolbar apply)")
+        self._action_buttons.append(run_button)
+        top = hbox(QLabel("Routine"), picker, new_button, delete_button, None, run_button)
+        layout.addLayout(top)
+
+        steps_list = QListWidget()
+        layout.addWidget(steps_list)
+        problems = dim_label("")
+        problems.setWordWrap(True)
+        layout.addWidget(problems)
+
+        # New step: action, its platforms, optional login
+        action_box = QComboBox()
+        action_box.addItems(list(ACTIONS))
+        login_edit = QLineEdit()
+        login_edit.setPlaceholderText("login (optional)")
+        login_edit.setToolTip("A login name (Account dropdown of the platforms) used for this step only")
+        add_step = QPushButton("Add step")
+        step_row = hbox(QLabel("Step"), action_box)
+        platforms_holder = {"box": ChecksCombo(tuple((p, p) for p in action_platforms(ACTIONS[0])), [])}
+        step_row.addWidget(platforms_holder["box"])
+        step_row.addWidget(login_edit)
+        step_row.addWidget(add_step)
+        layout.addLayout(step_row)
+
+        remove_step, up, down = QPushButton("Remove step"), QPushButton("Up"), QPushButton("Down")
+        layout.addLayout(hbox(remove_step, up, down, None))
+
+        def steps() -> list:
+            return config.ROUTINES.setdefault(picker.currentText(), []) if picker.currentText() else []
+
+        def refresh(select_row: int = -1) -> None:
+            steps_list.clear()
+            current = steps()
+            steps_list.addItems([f"{n}. {describe_step(s)}" for n, s in enumerate(current, 1)])
+            if 0 <= select_row < steps_list.count():
+                steps_list.setCurrentRow(select_row)
+            issues = validate_routine(current) if picker.currentText() else []
+            problems.setText("\n".join(issues) if issues else ("Ready" if current else "No step yet"))
+            has_routine = bool(picker.currentText())
+            for widget in (delete_button, run_button, add_step, remove_step, up, down):
+                widget.setEnabled(has_routine)
+
+        def on_action(action: str) -> None:
+            new_box = ChecksCombo(tuple((p, p) for p in action_platforms(action)), [])
+            step_row.replaceWidget(platforms_holder["box"], new_box)
+            platforms_holder["box"].deleteLater()
+            platforms_holder["box"] = new_box
+
+        def on_new() -> None:
+            name, ok = QInputDialog.getText(self, "New routine", "Routine name (e.g. Daily, After a live):")
+            name = name.strip()
+            if not ok or not name:
+                return
+            if name in config.ROUTINES:
+                QMessageBox.warning(self, "Routine not created", f"A routine named {name!r} already exists")
+                return
+            config.ROUTINES[name] = []
+            picker.addItem(name)
+            picker.setCurrentText(name)
+            self._dirty = True
+
+        def on_delete() -> None:
+            name = picker.currentText()
+            if QMessageBox.question(self, "Delete routine", f"Delete the routine {name!r}?") != QMessageBox.StandardButton.Yes:
+                return
+            config.ROUTINES.pop(name, None)
+            picker.removeItem(picker.currentIndex())
+            self._dirty = True
+            refresh()
+
+        def on_add_step() -> None:
+            platforms = platforms_holder["box"].checked_values()
+            if not platforms:
+                QMessageBox.information(self, "Step not added", "Tick at least one platform in the dropdown")
+                return
+            step = {"action": action_box.currentText(), "platforms": platforms}
+            if login_edit.text().strip():
+                step["login"] = login_edit.text().strip()
+            steps().append(step)
+            self._dirty = True
+            refresh(len(steps()) - 1)
+
+        def on_remove_step() -> None:
+            row = steps_list.currentRow()
+            if 0 <= row < len(steps()):
+                del steps()[row]
+                self._dirty = True
+                refresh(min(row, len(steps()) - 1))
+
+        def move(offset: int) -> None:
+            row, current = steps_list.currentRow(), steps()
+            target = row + offset
+            if 0 <= row < len(current) and 0 <= target < len(current):
+                current[row], current[target] = current[target], current[row]
+                self._dirty = True
+                refresh(target)
+
+        def on_run() -> None:
+            name = picker.currentText()
+            current = [dict(step) for step in steps()]
+            issues = validate_routine(current)
+            if not current or issues:
+                QMessageBox.warning(self, "Routine not run", "\n".join(issues) or "The routine has no step")
+                return
+            self._start_action(
+                f"Routine {name}",
+                lambda d, dry: run_routine(current, d, dry, approve=self._worker.approve),
+            )
+
+        picker.currentTextChanged.connect(lambda _name: refresh())
+        action_box.currentTextChanged.connect(on_action)
+        new_button.clicked.connect(on_new)
+        delete_button.clicked.connect(on_delete)
+        add_step.clicked.connect(on_add_step)
+        remove_step.clicked.connect(on_remove_step)
+        up.clicked.connect(lambda: move(-1))
+        down.clicked.connect(lambda: move(1))
+        run_button.clicked.connect(on_run)
+        refresh()
+        return page
 
     def _build_log_area(self) -> QWidget:
         area = QWidget()

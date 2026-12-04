@@ -333,6 +333,12 @@ USER_SETTINGS_PATH = os.path.join(
 ACCOUNTS = {}
 ACTIVE_ACCOUNT = {}
 
+# Routines run with one click (GUI "Routines" tab, python main.py routine NAME):
+# {name: [{"action": "like", "platforms": ["instagram"], "login": "artist"}, ...]}
+# ("login" optional). Actions: follow, unfollow, like, like-comments,
+# review-comments, own-posts, chat (see engagement/routines.py).
+ROUTINES = {}
+
 from .user_settings import load_user_settings  # noqa: E402
 
 load_user_settings(USER_SETTINGS_PATH, globals())

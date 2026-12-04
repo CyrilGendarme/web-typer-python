@@ -477,3 +477,31 @@ def test_session_swap(_logins, monkeypatch, tmp_path):
     assert {c["value"] for c in browser.cookies if c["name"] == "sessionid"} == {"default-session"}  # restored
     assert account_switch.live_account("instagram") == "default"
     assert account_switch.cookie_domains(PLATFORMS["youtube"]) == ["youtube.com", "google.com"]
+
+
+def test_routines(_logins, monkeypatch):
+    from python_web_typer.engagement import routines
+
+    steps = [
+        {"action": "like", "platforms": ["instagram", "youtube"]},
+        {"action": "chat", "platforms": ["kick", "twitch"]},
+        {"action": "own-posts", "platforms": ["instagram"], "login": "artist"},
+    ]
+    assert routines.validate_routine(steps) == ["step 3: instagram has no login named 'artist'"]
+    _logins.add("instagram", "artist")
+    _logins.select("instagram", "default")
+    assert routines.validate_routine(steps) == []
+    assert routines.validate_routine([{"action": "like-comments", "platforms": ["instagram"]}]) == [
+        "step 1: like-comments isn't available on instagram"
+    ]
+    tasks = routines.routine_tasks(steps, None, dry_run=True)
+    assert [(t[1], t[2]) for t in tasks] == [
+        ("like", ["instagram"]), ("like", ["youtube"]), ("chat", ["kick", "twitch"]), ("own-posts", ["instagram"]),
+    ]
+
+    seen = []
+    monkeypatch.setattr("python_web_typer.engagement.auto_own_posts",
+                        lambda d, p, dry: seen.append((p, config.CREDENTIALS[p] is not None and _logins.active(p))))
+    routines._step_task("own-posts", ["instagram"], "artist", None, True, None)
+    assert seen == [("instagram", "artist")]  # the step ran with its login...
+    assert _logins.active("instagram") == "default"  # ...and the selection came back

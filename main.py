@@ -20,6 +20,7 @@ Usage:
     python main.py own-posts [platform ...]
                                            like / comment your own latest posts
     python main.py setup [platform ...]    what each action still needs (settings), no browser
+    python main.py routine [NAME]          run a routine (a saved list of actions), or list them
     python main.py accounts [use PLATFORM LABEL]
                                            logins per platform (several possible), select one
     python main.py stats                   what was recorded per platform and action
@@ -414,6 +415,29 @@ def show_stats(indent: str = "") -> None:
         )
 
 
+def run_routine_command(args) -> None:
+    """Lists the routines, or runs one (review-comments steps ask in the terminal)."""
+    from python_web_typer.engagement.routines import describe_step, run_routine, validate_routine
+
+    if not args.name:
+        if not config.ROUTINES:
+            print("No routine yet: create one in the GUI (Routines tab), or in config.ROUTINES.")
+        for name, steps in config.ROUTINES.items():
+            print(name)
+            for number, step in enumerate(steps, 1):
+                print(f"  {number}. {describe_step(step)}")
+        return
+    steps = config.ROUTINES.get(args.name)
+    if steps is None:
+        raise SystemExit(f"No routine named {args.name!r} (known: {', '.join(config.ROUTINES) or 'none'})")
+    problems = validate_routine(steps)
+    if problems:
+        raise SystemExit("Routine not run:\n  " + "\n  ".join(problems))
+    approve = _terminal_approver if sys.stdin.isatty() and not args.unattended else None
+    with browser_session() as (driver, _tasks_queue):
+        run_routine(steps, driver, args.dry_run, approve, pause_between_tasks=DEBUG_DELAY if DEBUG else 0)
+
+
 def show_or_select_accounts(args) -> None:
     """Lists the logins of each platform (* selected), or selects one and saves it."""
     from python_web_typer import accounts
@@ -498,7 +522,12 @@ def parse_args() -> argparse.Namespace:
         help="only unfollow accounts the bot followed itself (this run; the setting is "
         "AUTO_UNFOLLOW bot_followed_only)",
     )
-    for name in ("follow", "unfollow", "like", "like-comments", "review-comments", "chat", "own-posts"):
+    routine_cmd = commands.add_parser("routine", help="run a routine (list of actions); without a name, list them")
+    routine_cmd.add_argument("name", nargs="?", help="the routine to run")
+    routine_cmd.add_argument(
+        "--dry-run", action="store_true", help="go through the pages and find the buttons, click nothing"
+    )
+    for name in ("follow", "unfollow", "like", "like-comments", "review-comments", "chat", "own-posts", "routine"):
         commands.choices[name].add_argument(
             "--unattended",
             action="store_true",
@@ -562,6 +591,8 @@ def main(args: argparse.Namespace) -> None:
         from python_web_typer.engagement.setup_check import check_setup, format_setup
 
         print(format_setup(check_setup(args.platforms or None)))
+    elif args.command == "routine":
+        run_routine_command(args)
     elif args.command == "accounts":
         show_or_select_accounts(args)
     elif args.command == "status":
